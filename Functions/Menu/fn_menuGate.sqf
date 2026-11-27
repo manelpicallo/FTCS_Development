@@ -36,7 +36,8 @@
                    gate_sqdstance_<S>       squad stance == <S>
                    gate_has_target          squad has a marked target
                    gate_no_target           squad has NO marked target
-                   gate_flank_<SIDE>        that flank is not already open
+                   gate_flank_<SIDE>        flank not already open + not in column march
+                   gate_sqd_bound           fixed-distance bound allowed (not in column march)
                    gate_not_following       squad is not already following the platoon
 
                  This function only READS. Rule 15: no AI command is issued here.
@@ -50,19 +51,16 @@ params [["_gate", "gate_always"], ["_state", createHashMap], ["_squadRec", creat
 //   * line 70  "getordefault: Type Array, expected HashMap"   -> caller passed (gate, ARRAY, ARRAY)
 //   * line 93  "Error ==: Type HashMap, expected ..."          -> caller passed (state, gate, ...)
 // A function script does NOT type or reorder what it receives. Normalise HERE, once:
-//   1. _gate must be a String (it is the switch key).
+//   1. The gate id must be text (it is the switch key). Typed parameters make
+//      SQF CONVERT a wrongly typed argument to the declared type WITHOUT a
+//      runtime error, so the type check that used to guard the old
+//      swap-detection path is unreachable and has been removed (Lesson 41).
 //   2. _state / _squadRec must be HashMaps; if only ONE argument was given, accept
 //      the single-HashMap form and fall back to the published snapshot.
 // Interchanging the two maps is then harmless.
 if (!(_gate isEqualType "")) then {
-    // Swapped arguments: the state arrived first and the gate id second.
-    if ((_gate isEqualType createHashMap) && { _state isEqualType "" }) then {
-        private _swap = _gate;
-        _gate = _state;
-        _state = _swap;
-    } else {
-        _gate = "gate_always";
-    };
+    diag_log format ["[FTCS][MENU] *** GATE: non-text gate id '%1' - row left enabled.", _gate];
+    _gate = "gate_always";
 };
 if (!(_state isEqualType createHashMap)) then {
     _state = missionNamespace getVariable ["FTCS_Menu_LastState", createHashMap];
@@ -77,16 +75,25 @@ private _reason = "";
 
 // ---- SCRATCH SLOTS ---------------------------------------------------------
 // Declared ONCE, assigned inside the switch. `private` is SCRIPT-scoped (Lesson
-// 34/37): the six `gate_*_` cases below used to declare `private _want` and the
-// edge cases `private _isRoad`, so each case invalidated the binding of the
-// previous one and the function aborted with "Undefined variable".
-private _gWant = "";
-private _gRoad = false;
-private _gTrail = false;
-private _gSteps = 0;
-private _gLeader = objNull;
-private _gMode = "";
-private _gLeaderState = "NO_GROUP";
+// 34/37): a declaration placed INSIDE a case is applied to the whole script when
+// that case runs, so it invalidates the bindings of the cases evaluated after
+// it and the function aborts with "Undefined variable" (Lesson 42). Every
+// scratch name used by ANY case is therefore listed here.
+private _gWant = "";              // gate_<family>_<VALUE>
+private _gRoad = false;           // gate_layout_* (road world)
+private _gTrail = false;          // gate_layout_* (trail world)
+private _gSteps = 0;              // gate_edge_push / _pull
+private _gLeader = objNull;       // gate_unit / gate_follow_mode
+private _gMode = "";              // gate_flank_* / gate_not_following / gate_sqd_bound
+private _gLeaderState = "NO_GROUP"; // gate_squad_<n>
+private _gFound = false;          // gate_scout
+private _gCount = 0;              // gate_squads
+private _gTech = "CROSS_COUNTRY"; // gate_compact
+private _gSlot = -1;              // gate_scout_<slot>
+private _lRest = "";              // gate_layout_<LAYOUT>_<WORLD>
+private _lSep = -1;
+private _lWant = "";
+private _lWorld = "ROAD";
 
 // --- platoon scalars ----------------------------------------------------------
 private _phase = _state getOrDefault ["phase", 0];
@@ -116,18 +123,22 @@ switch (true) do {
     //                 squad (an anchor group still exists to detach teams from).
     //   gate_squads : the Squad Directives hub needs at least one live squad.
     case (_gate == "gate_scout"): {
-        private _scoutFound = false;
+        // NOTE: scratch flags are pre-declared ABOVE, never inside a case
+        // (Lesson 34/37): `private` is script-scoped, so declaring `_scoutFound`
+        // here invalidated the bindings of every later case and the function
+        // aborted with "Undefined variable" as soon as a later row was gated.
+        _gFound = false;
         {
-            if ((_x getOrDefault ["effective", 0]) > 0) exitWith { _scoutFound = true; };
+            if ((_x getOrDefault ["effective", 0]) > 0) exitWith { _gFound = true; };
         } forEach (_state getOrDefault ["squads", []]);
-        if (!_scoutFound) then { _enabled = false; _reason = "no squads available"; };
+        if (!_gFound) then { _enabled = false; _reason = "no squads available"; };
     };
 
     case (_gate == "gate_squads"): {
-        private _sqdCount = 0;
-        { if ((_x getOrDefault ["effective", 0]) > 0) then { _sqdCount = _sqdCount + 1; }; }
+        _gCount = 0;
+        { if ((_x getOrDefault ["effective", 0]) > 0) then { _gCount = _gCount + 1; }; }
         forEach (_state getOrDefault ["squads", []]);
-        if (_sqdCount == 0) then { _enabled = false; _reason = "no squads available"; };
+        if (_gCount == 0) then { _enabled = false; _reason = "no squads available"; };
     };
 
     case (_gate == "gate_not_halted"): {
@@ -197,10 +208,10 @@ switch (true) do {
     // A layout row is greyed when that exact layout is already active in its own
     // march world: re-ordering it would rebuild a column that is already laid.
     case (_gate find "gate_layout_" == 0): {
-        private _lRest = _gate select [12];
-        private _lSep = _lRest find "_";
-        private _lWant = if (_lSep > 0) then { _lRest select [0, _lSep] } else { _lRest };
-        private _lWorld = if (_lSep > 0) then { _lRest select [_lSep + 1] } else { "ROAD" };
+        _lRest = _gate select [12];
+        _lSep = _lRest find "_";
+        _lWant = if (_lSep > 0) then { _lRest select [0, _lSep] } else { _lRest };
+        _lWorld = if (_lSep > 0) then { _lRest select [_lSep + 1] } else { "ROAD" };
         _gRoad = _state getOrDefault ["roadActive", false];
         _gTrail = _state getOrDefault ["trailActive", false];
         if (_lWorld == "TRAIL") then {
@@ -216,8 +227,8 @@ switch (true) do {
         // anything else (CROSS_COUNTRY, default) -> no column to compact. The anchor
         // layouts are NOT consulted: anchors are per-world geometry that outlives a
         // mode change, while the registry field is the single per-platoon truth.
-        private _cTech = _state getOrDefault ["moveTech", "CROSS_COUNTRY"];
-        if (!(_cTech in ["ROAD_COLUMN", "TRAIL_COLUMN"])) then {
+        _gTech = _state getOrDefault ["moveTech", "CROSS_COUNTRY"];
+        if (!(_gTech in ["ROAD_COLUMN", "TRAIL_COLUMN"])) then {
             _enabled = false;
             _reason = "no active column";
         };
@@ -259,11 +270,19 @@ switch (true) do {
         if (_squadRec getOrDefault ["hasTarget", false]) then { _enabled = false; _reason = "target already marked"; };
     };
 
-    case (_gate == "gate_flank_L"): {
-        if ((_squadRec getOrDefault ["movingMode", ""]) == "FLANK_OPEN_L") then { _enabled = false; _reason = "flank already open"; };
-    };
-    case (_gate == "gate_flank_R"): {
-        if ((_squadRec getOrDefault ["movingMode", ""]) == "FLANK_OPEN_R") then { _enabled = false; _reason = "flank already open"; };
+    // Column-march contexts: the fixed-distance squad bounds (ADVANCE / FLANK /
+    // FALL BACK) refuse a squad marching in a road or trail column - the march
+    // primitives for those modes do not exist yet (fn_mvSquadMoveOrder default).
+    // The rows grey with the reason instead of offering a button that would only
+    // answer with a systemChat refusal (Rule: no button pretends to work).
+    case (_gate in ["gate_flank_L", "gate_flank_R", "gate_sqd_bound"]): {
+        _gMode = _squadRec getOrDefault ["movingMode", ""];
+        if (_gMode in ["FOLLOWING_ROAD", "FOLLOWING_TRAIL"]) then {
+            _enabled = false; _reason = "in column march - leave it first";
+        } else {
+            if (_gate == "gate_flank_L" && { _gMode == "FLANK_OPEN_L" }) then { _enabled = false; _reason = "flank already open"; };
+            if (_gate == "gate_flank_R" && { _gMode == "FLANK_OPEN_R" }) then { _enabled = false; _reason = "flank already open"; };
+        };
     };
 
     case (_gate == "gate_not_following"): {
@@ -277,10 +296,10 @@ switch (true) do {
         if (_gate == "gate_scout_any") then {
             if (count _scoutSlots == 0) then { _enabled = false; _reason = "no detached scouts"; };
         } else {
-            private _slot = parseNumber (_gate select [11]);
-            if (_slot in _scoutSlots) then {
+            _gSlot = parseNumber (_gate select [11]);
+            if (_gSlot in _scoutSlots) then {
                 _enabled = false;
-                _reason = format ["slot %1 in use", _slot];
+                _reason = format ["slot %1 in use", _gSlot];
             };
         };
     };
@@ -290,8 +309,8 @@ switch (true) do {
         // Arma re-elects a leader when the old one dies, but an INCAPACITATED leader
         // stays in charge and cannot command: the squad is shown as having no
         // active leader until the recovery routine brings him back.
-        private _leaderState = _squadRec getOrDefault ["leaderState", "NO_GROUP"];
-        switch (_leaderState) do {
+        _gLeaderState = _squadRec getOrDefault ["leaderState", "NO_GROUP"];
+        switch (_gLeaderState) do {
             case "HEALTHY": { };
             case "DEAD": { _enabled = false; _reason = "leader dead"; };
             case "INCAPACITATED": { _enabled = false; _reason = "leader incapacitated"; };

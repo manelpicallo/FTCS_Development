@@ -41,6 +41,8 @@ $files = @(
     "Functions\Movement\fn_formationsTrailQueueSync.sqf",
     "Functions\Movement\fn_movementBoundTeams.sqf",
     "Functions\Movement\fn_mvSquadAdvanceToPoint.sqf",
+    "Functions\Movement\fn_mvSquadDetachToHold.sqf",
+    "Functions\Movement\fn_mvSquadHoldMove.sqf",
     "Functions\Movement\fn_mvTeamMarchLoop.sqf",
     "Functions\Movement\fn_mvFormationShift.sqf",
     "Functions\Movement\fn_mvSquadMoveOrder.sqf",

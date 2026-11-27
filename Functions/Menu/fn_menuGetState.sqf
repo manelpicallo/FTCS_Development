@@ -155,6 +155,11 @@ private _agg = createHashMap;
                 private _eff = { alive _x && { lifeState _x != "INCAPACITATED" } } count (units _gEff);
                 _rec set ["effective", (_rec getOrDefault ["effective", 0]) + _eff];
             };
+            // A target exists when the stored tuple carries its 8 base fields
+            // (isObject .. label). The mark timestamp (index 8) is optional in the
+            // tuple contract, so the gate must not depend on it: the previous
+            // threshold here and the one in fn_targetGet disagreed, and the menu
+            // offered the order while the backend reported "no target".
             if (count (_entry getOrDefault ["squadTarget", []]) >= 8) then { _rec set ["hasTarget", true]; };
             _agg set [_sqdId, _rec];
         };

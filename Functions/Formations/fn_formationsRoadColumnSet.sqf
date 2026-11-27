@@ -6,6 +6,11 @@
     Description: Calculates and assigns staggered ditch positions along a road path for each
                  subordinate group in a platoon, alternating left and right road shoulders.
                  When road width < 2.0m, automatically transitions to single file center line.
+                 - EXPLICIT ABSENCE CONTRACT (source-of-truth refactor, Lesson 40):
+                   a group whose registry entry is NOT teamAttachment == SQUAD_BOUND
+                   (e.g. a detached scout) does NOT participate in the column. No
+                   fallback re-inserts it: leaving the formation is a registry WRITE,
+                   and every pipeline honours it the same way. Rejoin restores the seat.
                  Emits dynamic map debug telemetry markers for all assigned slots if
                  FTCS_Debug_Mode is active.
     Params:
@@ -39,7 +44,7 @@ private _isDebug = missionNamespace getVariable ["FTCS_Debug_Mode", false];
 // Sergeant) -> Slot 1 (2nd Squad) -> Slot 2 (3rd Squad) -> Slot 3 (4th Squad / Mortars)
 // -> Slot 10 (Platoon Guide) -> Slot 5 (Rear Reserve).
 // Slots 6, 7, 8 (Scouts) advance 40m forward along road.
-private _slotOrder = [9, 0, 4, 1, 2, 3, 10, 5];
+private _slotOrder = [] call FTCS_fnc_columnSlotOrder;
 
 // Map slots to road progression distance and shoulder side:
 // Side alternates: -1 = Left Shoulder (babor), +1 = Right Shoulder (estribor), 0 = Center
@@ -100,11 +105,41 @@ private _registeredGroupsCount = 0;
     private _slotIdx = _x;
     private _elemGroups = if (_slotIdx < count _formation_elements) then { _formation_elements select _slotIdx } else { [] };
 
+    // HQ SELF-REPAIR (defense in depth, mirrors fn_trailColumnSet): if this slot
+    // is an HQ slot (4/9/10) but the caller passed nothing (or the wrong team),
+    // resolve the group BY ROLE straight from the registry. A stale caller-side
+    // slot map can then never displace the platoon HQ again.
+    if (_slotIdx in [4, 9, 10] && { count _elemGroups == 0 }) then {
+        private _expectedRole = switch (_slotIdx) do {
+            case 4:  { "SUPPORT" };
+            case 9:  { "COMMAND" };
+            case 10: { "GUIDE" };
+            default { "" };
+        };
+        // Registry keys are groupId strings: resolve the OBJECT by scanning the
+        // live groups once (same pattern as the caller's _liveMapSlot).
+        private _liveGroups = createHashMap;
+        { if (!isNull _x) then { _liveGroups set [groupId _x, _x]; }; } forEach allGroups;
+        {
+            if ((_y getOrDefault ["hqElementRole", ""]) == _expectedRole
+                && { (_y getOrDefault ["platoonId", -1]) == (missionNamespace getVariable ["FTCS_Player_Platoon_ID", 1]) }
+                && { (_y getOrDefault ["teamAttachment", "SQUAD_BOUND"]) == "SQUAD_BOUND" }) then {
+                private _hqGrp = _liveGroups getOrDefault [_x, grpNull];
+                if (!isNull _hqGrp && { _hqGrp != _group_leader }) then { _elemGroups = [_hqGrp]; };
+            };
+        } forEach FTCS_Groups_Registry_Table;
+    };
+
     if (count _elemGroups > 0) then {
         // Iterate over each sub-team/group in this slot individually
         {
             private _grp = _x;
             if (!isNull _grp) then {
+                // EXPLICIT ABSENCE CONTRACT (Lesson 40): a group NOT SQUAD_BOUND does
+                // not take a seat in the column, even if the caller still passes it
+                // inside the slot map. Rejoining (SCOUT REJOIN) restores participation.
+                private _absEntry = FTCS_Groups_Registry_Table getOrDefault [groupId _grp, createHashMap];
+                if ((_absEntry getOrDefault ["teamAttachment", "SQUAD_BOUND"]) != "SQUAD_BOUND") then { continue; };
                 private _elementID = groupId _grp;
                 private _unitCount = count (units _grp);
 

@@ -29,6 +29,8 @@
     |   - Platoon Tactics (Assault Wave / Flank)     - METT-TC Analysis           |
     |   - Squad Directives (Alpha/Bravo/Charlie/Wpn) - Platoon Roster             |
     |   - 3D Terrain Tactics (Move, Breach, Push)    - Sustainment & Ammo         |
+    |   - Squad Order Bounds: ADVANCE (25m fwd, +0deg on axis), FLANK L/R (25m
+    |     perpendicular), FALL BACK (25m, 180deg) - fixed-distance squad bounds
     |   - Direct Target Engagement & Suppression     - Fire Support Planning      |
     |   - Fire Direction & Mortar Support            - OPORD TacMap               |
     |   - Sustainment & MEDEVAC / CCP                                             |
@@ -566,6 +568,9 @@ switch (_commandCode) do {
         {
             private _gEntry = _y;
             if (((_gEntry getOrDefault ["platoonId", -1]) == _pltId)) then {
+                // EXPLICIT ABSENCE CONTRACT (Lesson 40): non-SQUAD_BOUND groups
+                // leave every squad bucket - they take no seat in this column.
+                if ((_gEntry getOrDefault ["teamAttachment", "SQUAD_BOUND"]) != "SQUAD_BOUND") then { continue; };
                 private _sqdKey = _gEntry getOrDefault ["squadId", ""];
                 if (_sqdKey != "") then {
                     private _grp = _liveMapSlot getOrDefault [_x, grpNull];
@@ -574,31 +579,6 @@ switch (_commandCode) do {
                         _bucket pushBack _grp;
                         _squadElementsMap set [_sqdKey, _bucket];
                     };
-                };
-            };
-        } forEach FTCS_Groups_Registry_Table;
-
-        // HQ element slots resolved BY ROLE from the REGISTRY sentinel
-        // `hqElementRole` (seeded in fn_registryInit from the doctrine role each
-        // team carries). This replaces the old `_hqBucket select N`, which took the
-        // teams in HashMap iteration order and therefore placed Command/Support/
-        // Guide at random - the road column showed the Guide beside the lieutenant.
-        // Same slots as the cross-country COLUMN doctrine:
-        //   COMMAND -> 9 (beside the leader) / SUPPORT -> 4 / GUIDE -> 10 (rear).
-        private _hqSquadId = format ["SQD_%1_0", _pltId];
-        {
-            private _gEntry = _y;
-            if ((_gEntry getOrDefault ["squadId", ""]) == _hqSquadId) then {
-                private _role = _gEntry getOrDefault ["hqElementRole", ""];
-                private _grp = _liveMapSlot getOrDefault [_x, grpNull];
-                if (!isNull _grp && { _grp != _leaderGroup } && { _role != "" }) then {
-                    private _slotForRole = switch (_role) do {
-                        case "COMMAND": { 9 };
-                        case "SUPPORT": { 4 };
-                        case "GUIDE":   { 10 };
-                        default { -1 };
-                    };
-                    if (_slotForRole >= 0) then { _slottedElements set [_slotForRole, [_grp]]; };
                 };
             };
         } forEach FTCS_Groups_Registry_Table;
@@ -623,6 +603,29 @@ switch (_commandCode) do {
                 };
             };
         } forEach _formationSlotsMap;
+
+        // HQ element slots resolved BY ROLE from the REGISTRY sentinel
+        // `hqElementRole` (seeded in fn_registryInit from the doctrine role each
+        // team carries). This replaces the old `_hqBucket select N`, which took the
+        // teams in HashMap iteration order and therefore placed Command/Support/
+        // Guide at random - the road column showed the Guide beside the lieutenant.
+        // Same slots as the cross-country COLUMN doctrine, read from the
+        // REGISTRY-canonical field `hqFormationSlot` (single writer:
+        // fn_registryInit: COMMAND -> 9 / SUPPORT -> 4 / GUIDE -> 10).
+        private _hqSquadId = format ["SQD_%1_0", _pltId];
+        {
+            private _gEntry = _y;
+            if ((_gEntry getOrDefault ["squadId", ""]) == _hqSquadId) then {
+                // EXPLICIT ABSENCE CONTRACT (Lesson 40): a non-SQUAD_BOUND HQ team
+                // does not take its doctrinal seat - the gap stays empty.
+                if ((_gEntry getOrDefault ["teamAttachment", "SQUAD_BOUND"]) != "SQUAD_BOUND") then { continue; };
+                private _grp = _liveMapSlot getOrDefault [_x, grpNull];
+                private _slotForRole = _gEntry getOrDefault ["hqFormationSlot", -1];
+                if (!isNull _grp && { _grp != _leaderGroup } && { _slotForRole >= 0 }) then {
+                    _slottedElements set [_slotForRole, [_grp]];
+                };
+            };
+        } forEach FTCS_Groups_Registry_Table;
 
         private _formationElements = [[_leaderGroup]] + _slottedElements;
 
@@ -1602,6 +1605,10 @@ switch (_commandCode) do {
     case "SQD_DEFEND_2";
     case "SQD_DEFEND_3";
     case "SQD_DEFEND_4";
+    case "SQD_ADVANCE_1";
+    case "SQD_ADVANCE_2";
+    case "SQD_ADVANCE_3";
+    case "SQD_ADVANCE_4";
     case "SQD_FLANK_OPEN_R_1";
     case "SQD_FLANK_OPEN_R_2";
     case "SQD_FLANK_OPEN_R_3";
@@ -1622,8 +1629,14 @@ switch (_commandCode) do {
         // the parsed platoon structure (authoritative "group" references)
         private _parts = _commandCode splitString "_";
         private _slotIdx = parseNumber (_parts select (count _parts - 1));
-        private _orderToken = "SQD_" + (_parts select 2);
-        if (count _parts > 4) then { _orderToken = _orderToken + "_" + (_parts select 3); };
+        // The ORDER is EVERYTHING between the "SQD" prefix and the trailing slot
+        // number (single- or multi-word: SQD_ADVANCE_1 -> ADVANCE,
+        // SQD_FLANK_OPEN_L_1 -> FLANK_OPEN_L). The old fixed-index probe
+        // (select 2 + select 3) only worked when the order word count matched
+        // the legacy cases: SQD_ADVANCE_1 / SQD_DEFEND_1 (3 parts) produced the
+        // bogus token "SQD_1" and the order died in squadOrderApply's default
+        // case ("Unknown order token: SQD_1") with no RPT trace.
+        private _orderToken = "SQD_" + ((_parts select [1, count _parts - 2]) joinString "_");
 
         // PHASE 8b: resolve the addressed squad from the registry. The squad's
         // anchor ("isSquadLeaderGroup") IS the element that carries the Squad
@@ -1654,13 +1667,47 @@ switch (_commandCode) do {
         private _applyCode = "";
         private _arrivalBehaviour = "KEEP_FORMATION";
         switch (true) do {
-            // ADVANCE_DEFEND must be tested BEFORE ADVANCE_DETACH_: the latter is a
-            // substring of the former, so the original order swallowed "..._DEFEND"
-            // and "Move to Target & Defend" silently behaved as "...& Hold".
-            case (_commandCode find "ADVANCE_DEFEND" >= 0): { _applyCode = "ADVANCE_DETACH_DEFEND"; _movementToken = false; };
-            case (_commandCode find "ADVANCE_DETACH_" >= 0): { _applyCode = "ADVANCE_DETACH_HOLD"; _movementToken = false; };
-            case (_commandCode find "ADVANCE_KEEP" >= 0): { _applyCode = "ADVANCE_KEEP"; _movementToken = true; _arrivalBehaviour = "KEEP_FORMATION"; };
-            case (_commandCode find "DEFEND_" >= 0): { _applyCode = "DEFEND"; _movementToken = false; };
+            // "Move to Target & Defend" (router code SQD_MOVE_ADVANCE_DEFEND_<n>):
+            // DEFEND is CONTEXT-SENSITIVE in fn_squadOrderApply (it resolves the
+            // squad's target itself), so it must be routed BEFORE "ADVANCE_DEFEND"
+            // below, which would otherwise swallow it as the static
+            // ADVANCE_DETACH_DEFEND. The old order only changed the marker mode and
+            // left this row with no handler of its own.
+            case (_commandCode find "MOVE_ADVANCE_DEFEND" >= 0): { _applyCode = "SQD_DEFEND"; _movementToken = false; };
+            // "Move to Target & Hold" (SQD_MOVE_ADVANCE_DETACH_<n>): plain march to
+            // the marked point that ends anchored in HOLD_POSITION. It also covers
+            // the static ADVANCE_DETACH_HOLD order of the squad dispatcher and must
+            // be routed before the generic DEFEND_/ADVANCE_ probes below.
+            case (_commandCode find "MOVE_ADVANCE_DETACH" >= 0);
+            case (_commandCode find "ADVANCE_DETACH_" >= 0): { _applyCode = "SQD_MOVE_ADVANCE_DETACH"; _movementToken = false; };
+            // "Move to Target & Keep Formation" (SQD_MOVE_ADVANCE_KEEP_<n>): march to
+            // the marked point and RE-ANCHOR the squad slot there. Without this probe
+            // the generic "ADVANCE_" test below swallowed it and the row performed a
+            // 25m forward bound instead of moving to the marked target.
+            // Routed through the SQUAD DISPATCHER (not the _movementToken path) so the
+            // order arrives with its INTENT: KEEP keeps the squad in formation and
+            // re-anchors its slot (HOLD/DEFEND leave it - see fn_squadOrderApply).
+            case (_commandCode find "MOVE_ADVANCE_KEEP" >= 0): { _applyCode = "SQD_MOVE_ADVANCE_KEEP"; _movementToken = false; };
+            // Generic probes. The dispatched codes are the squad dispatcher's OWN
+            // names (bare DEFEND existed only in the header comment of
+            // fn_squadOrderApply: it accepted "SQD_DEFEND" and nothing else, so a
+            // bare "DEFEND" here was swallowed by its default -> REJOIN).
+            case (_commandCode find "DEFEND_" >= 0): { _applyCode = "SQD_DEFEND"; _movementToken = false; };
+            // ADVANCE_DEFEND is tested AFTER the explicit probes above: every
+            // current menu token is already resolved there, so this branch only
+            // catches the static ADVANCE_DETACH_DEFEND order, which has no
+            // implementation in the squad dispatcher. It logs the failure (***)
+            // instead of pretending to work.
+            case (_commandCode find "ADVANCE_DEFEND" >= 0): {
+                diag_log format ["[FTCS][SQD ORDER] *** %1: ADVANCE_DETACH_DEFEND has no backend yet - nothing executed.", _commandCode];
+                systemChat "[SQD ORDER] Move-to-target-and-defend is not implemented yet.";
+                _applyCode = "";
+                _movementToken = false;
+            };
+            // NOTE: the plain ADVANCE_ bound is tested AFTER the longer
+            // ADVANCE_DEFEND/ADVANCE_DETACH_/ADVANCE_KEEP/DEFEND_ probes above, which
+            // are substrings and would otherwise swallow this case.
+            case (_commandCode find "ADVANCE_" >= 0):     { _applyCode = "ADVANCE"; _movementToken = false; };
             case (_commandCode find "FLANK_OPEN_R" >= 0): { _applyCode = "FLANK_OPEN_R"; _movementToken = false; };
             case (_commandCode find "FLANK_OPEN_L" >= 0): { _applyCode = "FLANK_OPEN_L"; _movementToken = false; };
             case (_commandCode find "FALL_BACK" >= 0): { _applyCode = "FALL_BACK"; _movementToken = false; };

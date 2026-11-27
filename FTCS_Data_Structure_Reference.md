@@ -356,10 +356,20 @@ n      │     squad). Persistente: solo una nueva orden de formación la sobres
       │
       ├── "teamAttachment"    : ENUM STRING (Atribución del sub-equipo a su escuadra — Movement/Formations)
       │     Valores válidos (censo verificado):
-      │     ├── "SQUAD_BOUND"    -> Arrastrado por las órdenes de movimiento del squad (defecto).
+      │     ├── "SQUAD_BOUND"    -> Arrastrado por las órdenes de movimiento del squad (defecto). PARTICIPA en toda formación/ columna (cross-country, trail, road).
       │     ├── "DETACHED_HOLD"  -> Desligado y fijo (MG emplazada, hold ordenado): ignora movimientos de squad.
       │     ├── "DETACHED_FREE"  -> Desligado autónomo (scouts desplegados): ignora movimientos de squad. Puede coexistir con movingMode "SCOUT_DETACHED".
       │     └── "ADVANCE_DETACH_DEFEND" -> Punto de avance marcado: doMove al objetivo, desligarse y adoptar postura defensiva (fn_mvTeamMarchLoop / órdenes ADVANCE_DETACH_*).
+      │     CONTRATO DE AUSENCIA EXPLÍCITA (Lesson 40, refactor fuente única):
+      │     CUALQUIER valor distinto de "SQUAD_BOUND" = FUERA DE FORMACIÓN. Los tres
+      │     pipelines de marcha (fn_formationsApplyPlatoonOrder, fn_trailColumnSet,
+      │     fn_applyCommandToTarget PLT_ROAD_COLUMN / fn_formationsRoadColumnSet)
+      │     filtran por `teamAttachment == "SQUAD_BOUND"`: el grupo ausente NO ocupa
+      │     asiento, NO hay fallback que lo resucite, y el hueco queda vacío (la
+      │     columna compacta por huella). "Quitar al Guide" = escribir este campo;
+      │     no existe campo `formationStatus` separado (se REUTILIZA este, punto 4
+      │     de la Directriz). Escritores: fn_registryInit (semilla SQUAD_BOUND),
+      │     dispatcher de scouts (DETACHED_FREE), órdenes HOLD/ADVANCE_DETACH.
       │
       ├── "movementType"      : ENUM STRING (Maniobra táctica activa del grupo/squad — Movement class)
       │     Valores válidos:
@@ -403,6 +413,29 @@ n      │     squad). Persistente: solo una nueva orden de formación la sobres
       │     (fn_formationsApplyPlatoonOrder, fn_applyCommandToTarget PLT_ROAD_COLUMN,
       │     fn_trailColumnSet), para que cross-country, carretera y trail coloquen el
       │     HQ en los MISMOS slots. Cumple la Regla 16 (no se relee la doctrina).
+      │
+      ├── "hqFormationSlot"   : NUMBER (Slot doctrinal CANÓNICO del HQ del pelotón)
+      │     Valores: 9 (COMMAND) | 4 (SUPPORT) | 10 (GUIDE) | -1 (no HQ)
+      │     Derivado UNA sola vez en fn_registryInit con DOS fuentes en cascada:
+      │       1. PRIMARIA: el slot doctrinal del team (formationSlots:
+      │          SQD_X_0_TEAM_1 -> 9 / _TEAM_2 -> 4 / _TEAM_3 -> 10). Determinista:
+      │          no depende de quién es el líder del grupo según el motor.
+      │       2. SECUNDARIA: matching de rol sobre roleKey (PLATOON_LEADER ->
+      │          COMMAND, PLATOON_SERGEANT -> SUPPORT, PLATOON_GUIDE -> GUIDE),
+      │          para composiciones sin bindings de slots HQ.
+      │     NOTA 2026-11-21: los roleKey son NOMBRES DE VARIABLE DEL EDITOR
+      │     (PLT_1_LEADER, PLT_1_RADIO_OPERATOR...), NO tokens doctrinales; el
+      │     matching por texto solo NO basta (causa raíz del fallo de road).
+      │     ÚNICO escritor: fn_registryInit. Lectores: los TRES pipelines de marcha
+      │     (fn_formationsApplyPlatoonOrder - pasada final HQ, fn_applyCommandToTarget
+      │     rama PLT_ROAD_COLUMN, fn_trailColumnSet) y la auto-reparación de
+      │     fn_formationsRoadColumnSet (slots 4/9/10 vacíos). El orden de marcha de
+      │     columna vive en FTCS_fnc_columnSlotOrder (helper compartido, antes
+      │     duplicado en roadColumnSet y trailColumnSet - resuelve PENDING-5).
+      │     GARANTÍA: cross-country, trail y carretera colocan el HQ en los MISMOS
+      │     slots en los tres modos; ninguna pasada posterior (mapa doctrinal vivo,
+      │     residuos de scouts) puede desplazarlo porque la pasada HQ es SIEMPRE la
+      │     última. Cumple la Regla 16 (no se relee la doctrina) y la Regla 18.
       │
       ├── "tacticalRole"      : STRING (Rol táctico doctrinal del team)
       │     Valores censados: "ASSAULT" | "SCOUT" | "SUPPORT" | "HQ_ELEMENT" | "" 

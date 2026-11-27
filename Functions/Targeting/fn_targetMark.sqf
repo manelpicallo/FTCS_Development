@@ -161,6 +161,15 @@ private _clickEH = (findDisplay 46) displayAddEventHandler ["MouseButtonDown", {
         // displaces the native action wheel - the menu on screen is ours.
         missionNamespace setVariable ["FTCS_Commander_Target", _scan];
         _scan params ["_isObject", "_targetType", "_objectRef", "_approachPos", "_impactPos", "_distance", "_bearing", "_label"];
+
+        // The capture timestamp is PART of the contract: fn_targetGet expects a
+        // 9-element tuple (index 8 = mark time) and treats a shorter one as "no
+        // target at all". fn_targetScan is a PURE perception function and returns
+        // 8 fields, so the field is appended HERE (single writer of the tuple) and
+        // then re-published, so the global, the per-squad entry and fn_targetGet
+        // all carry the SAME 9 fields.
+        _scan pushBack time;
+        missionNamespace setVariable ["FTCS_Commander_Target", _scan];
         systemChat format ["[TARGET CAPTURED] %1 at %2m.", _label, round _distance];
 
         // Per-squad target ownership: persist the capture into the owning squad's

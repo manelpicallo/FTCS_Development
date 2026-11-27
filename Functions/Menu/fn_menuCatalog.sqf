@@ -39,6 +39,11 @@
                  Rule for new rows: to grey a row, its gate lives in fn_menuGate; to
                  change its text, the meta dynamic id (field 7) is used; to hide it,
                  field 5 is set to "0". The catalog stays DATA ONLY.
+
+                 Key limits: native commanding menus render at most 12 ROWS.
+                 Squad Orders now carries 12 rows (title excluded): fits, but
+                 there is NO free slot left - the next command needs its own
+                 submenu or the removal of an existing row.
     Language: Strictly English (Rule 7, Rule 11)
 
     +-----------------------------------------------------------------------------+
@@ -202,12 +207,14 @@ FTCS_MENU_SquadHub = [
 // 10. SQUAD ORDERS (one template per squad index 1..4, built by fn_menuBuild)
 //     Row 1  : Mark Target (greyed when a target is already marked)
 //     Rows 2-4: Move to target (greyed when there is NO marked target)
-//     Row 5  : Hold & Defend
-//     Rows 6-7: Open Flank L/R
-//     Row 8  : Fall Back 15m
-//     Row 9  : Rejoin Platoon Formation
-//     Row 10 : Squad Formation  -> submenu
-//     Row 11 : Squad Stance     -> submenu
+//     Row 5  : Hold Current Position / Defend
+//     Row 6  : Advance 25m (fixed bound, platoon axis)
+//     Rows 7-8: Open Flank L/R (fixed 25m bounds)
+//     Row 9  : Fall Back 25m (fixed bound) - label previously said 15m, the
+//              backend always applied 25m (fn_squadOrderApply)
+//     Row 10 : Rejoin Platoon Formation
+//     Row 11 : Squad Formation  -> submenu
+//     Row 12 : Squad Stance     -> submenu
 // =============================================================================
 FTCS_MENU_SquadOrders_Template = [
     ["Squad Orders", false],
@@ -216,12 +223,13 @@ FTCS_MENU_SquadOrders_Template = [
     ["3. Move to Target & Defend", [4], "", -5, [["expression", "['SQD:MOVE_DEFEND:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:MOVE_DEFEND:%1", "gate_has_target", false, ""]],
     ["4. Move to Target & Keep Formation", [5], "", -5, [["expression", "['SQD:MOVE_KEEP:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:MOVE_KEEP:%1", "gate_has_target", false, ""]],
     ["5. Hold Current Position / Defend", [6], "", -5, [["expression", "['SQD:DEFEND:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:DEFEND:%1", "gate_always", false, ""]],
-    ["6. Open Flank Left", [7], "", -5, [["expression", "['SQD:FLANK_L:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:FLANK_L:%1", "gate_flank_L", false, ""]],
-    ["7. Open Flank Right", [8], "", -5, [["expression", "['SQD:FLANK_R:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:FLANK_R:%1", "gate_flank_R", false, ""]],
-    ["8. Fall Back (15m)", [9], "", -5, [["expression", "['SQD:FALL_BACK:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:FALL_BACK:%1", "gate_always", false, ""]],
-    ["9. Rejoin Platoon Formation", [10], "", -5, [["expression", "['SQD:REJOIN_FORMATION:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:REJOIN_FORMATION:%1", "gate_not_following", false, ""]],
-    ["10. Squad Formation", [11], "#USER:FTCS_MENU_SquadFormations_%1_Var", -5, [["expression", ""]], "1", "1", ["", "gate_always", false, "nav:FTCS_MENU_SquadFormations_%1"]],
-    ["11. Squad Stance", [12], "#USER:FTCS_MENU_SquadStance_%1_Var", -5, [["expression", ""]], "1", "1", ["", "gate_always", false, "nav:FTCS_MENU_SquadStance_%1"]]
+    ["6. Advance (25m)", [7], "", -5, [["expression", "['SQD:ADVANCE:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:ADVANCE:%1", "gate_always", false, ""]],
+    ["7. Open Flank Left", [8], "", -5, [["expression", "['SQD:FLANK_L:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:FLANK_L:%1", "gate_flank_L", false, ""]],
+    ["8. Open Flank Right", [9], "", -5, [["expression", "['SQD:FLANK_R:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:FLANK_R:%1", "gate_flank_R", false, ""]],
+    ["9. Fall Back (25m)", [10], "", -5, [["expression", "['SQD:FALL_BACK:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:FALL_BACK:%1", "gate_sqd_bound", false, ""]],
+    ["10. Rejoin Platoon Formation", [11], "", -5, [["expression", "['SQD:REJOIN_FORMATION:%1'] call FTCS_fnc_menuDispatch;"]], "1", "1", ["SQD:REJOIN_FORMATION:%1", "gate_not_following", false, ""]],
+    ["11. Squad Formation", [12], "#USER:FTCS_MENU_SquadFormations_%1_Var", -5, [["expression", ""]], "1", "1", ["", "gate_always", false, "nav:FTCS_MENU_SquadFormations_%1"]],
+    ["12. Squad Stance", [13], "#USER:FTCS_MENU_SquadStance_%1_Var", -5, [["expression", ""]], "1", "1", ["", "gate_always", false, "nav:FTCS_MENU_SquadStance_%1"]]
 ];
 
 // =============================================================================

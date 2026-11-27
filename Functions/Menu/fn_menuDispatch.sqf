@@ -160,6 +160,7 @@ switch (_family) do {
             case "DEFEND":           { _routerCode = format ["SQD_DEFEND_%1", _squadIdx]; };
             case "FLANK_L":          { _routerCode = format ["SQD_FLANK_OPEN_L_%1", _squadIdx]; };
             case "FLANK_R":          { _routerCode = format ["SQD_FLANK_OPEN_R_%1", _squadIdx]; };
+            case "ADVANCE":          { _routerCode = format ["SQD_ADVANCE_%1", _squadIdx]; };
             case "FALL_BACK":        { _routerCode = format ["SQD_FALL_BACK_%1", _squadIdx]; };
             case "REJOIN_FORMATION": { _routerCode = format ["SQD_REJOIN_FORMATION_%1", _squadIdx]; };
             default {

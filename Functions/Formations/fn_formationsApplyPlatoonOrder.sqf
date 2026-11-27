@@ -145,7 +145,11 @@ private _mortarElements = [];
     private _tKey = _x;
     private _hGrp = (_y) getOrDefault ["group", grpNull];
     if (!isNull _hGrp && {_hGrp != _leaderGroup}) then {
-        _squadElementsMap set [_tKey, [_hGrp]];
+        // EXPLICIT ABSENCE CONTRACT (Lesson 40): a team that left the formation
+        // (teamAttachment != SQUAD_BOUND) is not registered into any slot bucket.
+        if ((FTCS_Groups_Registry_Table getOrDefault [groupId _hGrp, createHashMap] getOrDefault ["teamAttachment", "SQUAD_BOUND"]) == "SQUAD_BOUND") then {
+            _squadElementsMap set [_tKey, [_hGrp]];
+        };
     };
 } forEach _hqTeams;
 
@@ -164,9 +168,13 @@ private _mortarElements = [];
             {
                 private _tGrp = (_tacticalTeams get _x) getOrDefault ["group", grpNull];
                 if (!isNull _tGrp) then {
-                    _elementGroups pushBack _tGrp;
-                    // Register individual team key as well for sub-team detachment (e.g. "SQD_1_1_TEAM_2")
-                    _squadElementsMap set [_x, [_tGrp]];
+                    // EXPLICIT ABSENCE CONTRACT: only SQUAD_BOUND teams join the
+                    // formation buckets; detached/hold teams stay out (Lesson 40).
+                    if ((FTCS_Groups_Registry_Table getOrDefault [groupId _tGrp, createHashMap] getOrDefault ["teamAttachment", "SQUAD_BOUND"]) == "SQUAD_BOUND") then {
+                        _elementGroups pushBack _tGrp;
+                        // Register individual team key as well for sub-team detachment (e.g. "SQD_1_1_TEAM_2")
+                        _squadElementsMap set [_x, [_tGrp]];
+                    };
                 };
             } forEach _teamKeys;
         } else {
@@ -263,30 +271,43 @@ if (!isNull _team3Grp) then {
     if (count _extraHqGrps > 0) then { _slottedElements set [10, [_extraHqGrps select 0]]; };
 };
 
-// Apply pre-configured formation slots from doctrine if defined
-{
-    private _slotIdx = _x;
-    private _resolvedKey = _y; // e.g. "SQD_1_1", "SQD_1_0_TEAM_2", "SQD_1_1_TEAM_2"
-    if (_slotIdx >= 0 && _slotIdx < 13) then {
-        if (_resolvedKey in _squadElementsMap) then {
-            private _assignedGroups = _squadElementsMap get _resolvedKey;
-            _slottedElements set [_slotIdx, _assignedGroups];
+// FINAL HQ CANONICAL PASS (single source: registry field `hqFormationSlot`,
+// writer fn_registryInit; COMMAND -> 9 / SUPPORT -> 4 / GUIDE -> 10). Runs AFTER
+// the doctrine-slot loop below so neither a stale live slot map nor HashMap seed
+// order can ever displace the platoon HQ. Cross-country, trail and road all read
+// this same field, so the three march modes place the HQ at the SAME slots.
 
-            // If a specific sub-team was detached to an outer/scout slot (e.g. Slot 11, 12, 6, 7, 8),
-            // remove that detached sub-team from its parent squad element list so its parent squad leader
-            // does not drag it in internal squad formation geometry
-            if (_slotIdx in [5, 6, 7, 8, 11, 12] && {_resolvedKey find "_TEAM_" >= 0}) then {
-                private _detachedGrp = _assignedGroups select 0;
-                for "_sI" from 0 to 3 do {
-                    private _parentSquadList = _slottedElements select _sI;
-                    if (_detachedGrp in _parentSquadList && {count _parentSquadList > 1}) then {
-                        _slottedElements set [_sI, _parentSquadList - [_detachedGrp]];
-                    };
-                };
-            };
-        };
+// SOURCE-OF-TRUTH REFACTOR (Lesson 40): the doctrine slot map is NO LONGER a
+// second assignment pass over the formation (it could silently overwrite the
+// registry-derived slots, including the HQ ones). Scout outer slots
+// (5/6/7/8/11/12) are wiped above and NOT re-seeded here: a detached scout
+// rejoins through the explicit REJOIN order, not by doctrine resurrection.
+// The ONLY remaining source for every slot is the registry pass below.
+
+// Resolve live group OBJECTS once (registry keys are groupId strings)
+private _liveGroupsHq = createHashMap;
+{ if (!isNull _x) then { _liveGroupsHq set [groupId _x, _x]; }; } forEach allGroups;
+
+// FINAL REGISTRY PASS - the ONLY source of slot assignment (single source of
+// truth refactor, Lesson 40). Two rules, applied identically by trail and road:
+//   1. EXPLICIT ABSENCE: a group with teamAttachment != "SQUAD_BOUND" does not
+//      participate in the formation. No fallback resurrects it - leaving the
+//      formation is a registry write, and the gap simply stays empty (the
+//      column compacts by footprint).
+//   2. CANONICAL SLOTS: HQ teams take `hqFormationSlot` (9/4/10, writer
+//      fn_registryInit); every other group keeps the slot it already received
+//      from the deterministic combat-squad assignment above. No second pass
+//      can overwrite any of them.
+{
+    private _gEntry = _y;
+    if ((_gEntry getOrDefault ["platoonId", -1]) != _pltIdx) then { continue; };
+    if ((_gEntry getOrDefault ["teamAttachment", "SQUAD_BOUND"]) != "SQUAD_BOUND") then { continue; };
+    private _grp = _liveGroupsHq getOrDefault [_x, grpNull];
+    if (isNull _grp || { _grp == _leaderGroup }) then { continue; };
+    if ((_gEntry getOrDefault ["hqFormationSlot", -1]) in [4, 9, 10]) then {
+        _slottedElements set [_gEntry get "hqFormationSlot", [_grp]];
     };
-} forEach _formationSlotsMap;
+} forEach FTCS_Groups_Registry_Table;
 
 // Gather all active subordinate groups participating in formation navigation
 // Platoon operational phase resolves once and is shared by the leader-group sync

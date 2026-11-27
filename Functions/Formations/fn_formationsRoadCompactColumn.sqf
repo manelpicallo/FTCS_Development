@@ -25,6 +25,13 @@
                    (fn_formationsGroupFollowRoad and the live debug worker)
                    re-sample the frozen anchor path transparently on their next
                    tick, so the column physically compacts by walking.
+                 - EXPLICIT ABSENCE CONTRACT (source-of-truth refactor, Lesson 40):
+                   a group whose registry entry is NOT teamAttachment == SQUAD_BOUND
+                   (e.g. a detached scout) does NOT participate in any re-chain,
+                   even if it still carries stale road fields from an earlier march.
+                   No fallback re-inserts it: leaving the formation is a registry
+                   WRITE, and every pipeline honours it the same way. Rejoin
+                   restores the seat. Applies to BOTH, LEFT and RIGHT scopes.
                  - Parameterized by side: "BOTH" (compact, default), "LEFT"
                    (single left-shoulder column) and "RIGHT" (single right-
                    shoulder column) are supported for the future menu options.
@@ -60,6 +67,12 @@ private _rightGroups = [];
     private _entry = _y;
     private _grpId = _x;
     private _offsetDist = _entry getOrDefault ["roadOffsetDist", -1];
+
+    // EXPLICIT ABSENCE CONTRACT (Lesson 40): a group NOT SQUAD_BOUND does not
+    // take a seat in the re-chained column, even if the caller still passes it
+    // inside the slot map. Rejoining (SCOUT REJOIN) restores participation.
+    if ((_entry getOrDefault ["teamAttachment", "SQUAD_BOUND"]) != "SQUAD_BOUND") then { continue; };
+
     private _shoulder = _entry getOrDefault ["roadShoulderOffset", 0];
 
     // Only rear-marching groups on a shoulder participate; forward/center stay untouched.

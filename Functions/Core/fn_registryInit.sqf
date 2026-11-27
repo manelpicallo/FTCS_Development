@@ -8,7 +8,11 @@
                  allocation), replacing the old scattered per-property hash tables.
 
     Registry Sub-HashMap properties per group:
-        * "movingMode"         : [String] ("AT_WILL", "FOLLOWING_COMMANDER_REL", "FOLLOWING_COMMANDER_ABS", "HALT", "STOP", "CONVOY").
+        * "movingMode"         : [String] Full census in FTCS_Data_Structure_Reference.md
+        *                        (section FTCS_Groups_Registry_Table): AT_WILL,
+        *                        FOLLOWING_COMMANDER_REL/ABS, HALT, STOP,
+        *                        MOVING_TO_OBJECTIVE, HOLD_POSITION, FOLLOWING_ROAD,
+        *                        FOLLOWING_TRAIL, SCOUT_DETACHED, CONVOY (reserved).
         * "stance"             : [String] ("AT_WILL", "FORCE_UP", "FORCE_MIDDLE", "FORCE_DOWN").
         * "awareMode"          : [String] ("CARELESS", "SAFE", "AWARE", "COMBAT", "STEALTH").
         * "speed"              : [String] ("FULL", "NORMAL", "LIMITED").
@@ -382,20 +386,46 @@ private _registeredCount = 0;
             // Keep the reference for logging clarity (leader may hold no role)
             if (isNull _groupLeader) then { _groupLeader = objNull; };
 
-            // hqElementRole: WHICH platoon-HQ element this group is, resolved from the
-            // doctrine ROLE it carries (never from HashMap order, never by display name):
-            //   PLATOON_LEADER            -> "COMMAND"  (slot 9, beside the lieutenant)
-            //   PLATOON_SERGEANT          -> "SUPPORT"  (slot 4, behind the 1st squad)
-            //   PLATOON_GUIDE             -> "GUIDE"    (slot 10, rear of the column)
-            //   anything else / no role   -> ""
-            // This is the single deterministic input for cross-country, road and trail,
-            // so the three pipelines cannot disagree about who goes where (Rule 20).
+            // hqElementRole: WHICH platoon-HQ element this group is. Two
+            // deterministic sources, DOCTRINE SLOT FIRST (single writer: this
+            // function; Rule 16):
+            //   1. `_teamSlot` (PRIMARY): the formationSlots doctrine map binds
+            //      SQD_X_0_TEAM_1 -> 9, _TEAM_2 -> 4, _TEAM_3 -> 10. It is
+            //      deterministic and does NOT depend on who Arma's engine picked
+            //      as group leader. Editor variable names (PLT_1_LEADER,
+            //      PLT_1_RADIO_OPERATOR...) are NOT doctrinal role tokens, so a
+            //      role-text match alone is unreliable (root cause of the road
+            //      column dropping every HQ team on 2026-11-21).
+            //   2. roleKey text match (SECONDARY): PLATOON_LEADER -> COMMAND,
+            //      PLATOON_SERGEANT -> SUPPORT, PLATOON_GUIDE -> GUIDE, for
+            //      compositions that declare roles but no HQ slot bindings.
+            // Slot mapping: COMMAND -> 9 (beside the lieutenant) / SUPPORT -> 4
+            // (behind the 1st squad) / GUIDE -> 10 (rear). Every march pipeline
+            // (cross-country, trail, road) reads hqFormationSlot, so the three
+            // of them can never disagree.
             private _hqElementRole = "";
+            private _hqFormationSlot = -1;
             if (_pltHqSquadId == _sqdId) then {
-                private _rk = toUpper _roleKey;
-                if (_rk find "PLATOON_LEADER" >= 0) then { _hqElementRole = "COMMAND"; };
-                if (_rk find "PLATOON_SERGEANT" >= 0) then { _hqElementRole = "SUPPORT"; };
-                if (_rk find "PLATOON_GUIDE" >= 0) then { _hqElementRole = "GUIDE"; };
+                if (_groupSlot in [9, 4, 10]) then {
+                    _hqFormationSlot = _groupSlot;
+                    _hqElementRole = switch (_groupSlot) do {
+                        case 9:  { "COMMAND" };
+                        case 4:  { "SUPPORT" };
+                        case 10: { "GUIDE" };
+                        default  { "" };
+                    };
+                } else {
+                    private _rk = toUpper _roleKey;
+                    if (_rk find "PLATOON_LEADER" >= 0) then { _hqElementRole = "COMMAND"; };
+                    if (_rk find "PLATOON_SERGEANT" >= 0) then { _hqElementRole = "SUPPORT"; };
+                    if (_rk find "PLATOON_GUIDE" >= 0) then { _hqElementRole = "GUIDE"; };
+                    _hqFormationSlot = switch (_hqElementRole) do {
+                        case "COMMAND": { 9 };
+                        case "SUPPORT": { 4 };
+                        case "GUIDE":   { 10 };
+                        default { -1 };
+                    };
+                };
             };
 
             // Skip already registered groups (idempotent initialization)
@@ -418,7 +448,8 @@ private _registeredCount = 0;
                     ["platoonId", _pltNumSeed],
                     ["roleKey", _roleKey],
                     ["tacticalRole", _groupTeamRole],
-                    ["hqElementRole", _hqElementRole]
+                    ["hqElementRole", _hqElementRole],
+                    ["hqFormationSlot", _hqFormationSlot]
                 ]];
                 _registeredCount = _registeredCount + 1;
             } else {
@@ -431,6 +462,7 @@ private _registeredCount = 0;
                 _exEntry set ["roleKey", _roleKey];
                 _exEntry set ["tacticalRole", _groupTeamRole];
                 _exEntry set ["hqElementRole", _hqElementRole];
+                _exEntry set ["hqFormationSlot", _hqFormationSlot];
                 FTCS_Groups_Registry_Table set [_groupID, _exEntry];
             };
         } forEach _squadGroups;

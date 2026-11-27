@@ -107,13 +107,29 @@ missionNamespace setVariable ["FTCS_Menu_Current", _targetId];
 // Arma paints an empty menu ("name shown, no rows" - the regression after
 // pointing submenu to "..._Var").
 // Here every child DECLARED IN FTCS_MENU_Parents is built with the SAME snapshot
-// used for the parent and published under its "..._Var" name. One level is enough
-// for this tree (root -> family -> squad), because when the player enters a
-// family menu, that same pass publishes ITS children too.
+// used for the parent and published under its "..._Var" name, and so are the
+// GRANDCHILDREN (two levels): navigating parent -> child is PURE ENGINE navigation
+// (Arma reads the "..._Var" array, no function runs on the way), so a child menu
+// only gets its own children built if this pass did it for it. The squad chain is
+// two navigation levels deep from the only code-opened menu (root -> SquadHub ->
+// SquadOrders_N): building one level left every SquadOrders submenu EMPTY (name
+// shown, no rows) - the bug fixed here.
 private _parentsMap = missionNamespace getVariable ["FTCS_MENU_Parents", createHashMap];
 if (!(_parentsMap isEqualType createHashMap)) then { _parentsMap = createHashMap; };
-private _childIds = _parentsMap getOrDefault [_targetId, []];
+private _childIds = +(_parentsMap getOrDefault [_targetId, []]);
 if (!(_childIds isEqualType [])) then { _childIds = []; };
+// Collect the grandchildren ids before building: children built below may add
+// entries of their own, and a growing array cannot be appended while iterated.
+private _grandChildIds = [];
+{ _grandChildIds append (_parentsMap getOrDefault [_x, []]); } forEach _childIds;
+private _buildIds = _childIds + _grandChildIds;
+// TEMPORARY DIAGNOSTIC (debug menu mode only): shows what this pass is about to
+// build, so an empty submenu can be traced to its origin (empty parents map /
+// missing catalog compile vs. child build abort). Remove when the case is closed.
+if (missionNamespace getVariable ["FTCS_Debug_Menu_Mode", false]) then {
+    diag_log format ["[FTCS][MENU][PREBUILD] target='%1' children=%2 grandchildren=%3",
+        _targetId, _childIds, _grandChildIds];
+};
 {
     private _childId = _x;
     private _childIdx = 0;
@@ -130,7 +146,7 @@ if (!(_childIds isEqualType [])) then { _childIds = []; };
     } else {
         diag_log format ["[FTCS][MENU] *** CHILD BUILD: '%1' produced no rows (child of '%2').", _childId, _targetId];
     };
-} forEach _childIds;
+} forEach _buildIds;
 
 // Re-open target: after a row that is flagged REOPEN runs, fn_menuReopen armed by
 // fn_menuDispatch shows THIS menu again with recalculated states (one click).

@@ -34,9 +34,26 @@
     ================================================================================
 */
 
-params [["_team", grpNull], ["_arrivalPos", [0, 0, 0]], ["_behaviour", "KEEP_FORMATION"], ["_objectiveBearing", 0, [0]]];
+// ARGUMENT CONTRACT (Lesson 41/45): every slot here is UNTYPED (no third
+// element). A TYPED slot - e.g. ["_team", grpNull, [grpNull]] - makes SQF
+// CONVERT the real GROUP passed by the dispatcher into a number, which then
+// fails `isNull _team` and the thread returns immediately: that is why only one
+// team ever marched and the rest were silently left behind (RPT 2026-11-27
+// 19:16: "1 teams dispatched" and no march for the others). Without typing, a
+// wrong value is simply rejected by the explicit checks below, which log it.
+params [
+    ["_team", grpNull],
+    ["_arrivalPos", [0, 0, 0]],
+    ["_behaviour", "KEEP_FORMATION"],
+    ["_objectiveBearing", 0]
+];
 
-if (isNull _team || { count _arrivalPos < 2 }) exitWith {};
+if (!(_team isEqualType grpNull) || { isNull _team } || { count _arrivalPos < 2 }) exitWith {
+    diag_log format ["[FTCS][MV] *** March loop REFUSED: team=%1 (type %2), pos=%3",
+        _team, typeName _team, _arrivalPos];
+};
+if (!(_objectiveBearing isEqualType 0)) then { _objectiveBearing = 0; };
+if (!(_arrivalPos isEqualType [])) then { _arrivalPos = [0, 0, 0]; };
 
 private _grpId = groupId _team;
 private _threadId = round (time * 1000) + floor (random 1000);

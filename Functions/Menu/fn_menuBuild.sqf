@@ -273,7 +273,15 @@ if (_menuId == "FTCS_MENU_SquadHub") then {
         // Squad rows are navigation rows too: the target is the BUILT copy of the
         // squad submenu, so the engine keeps the menu open and the rows arrive
         // already gated (same contract as the catalog navigation rows).
-        _sub = format ["#USER:FTCS_MENU_SquadOrders_%1_Var", _slot];
+        // NAMING CONTRACT (the bug this fixes): fn_menuOpen publishes every built
+        // menu as "FTCS_MENU_<id>_Var", so the squad template id
+        // "FTCS_MENU_SquadOrders_<n>" is published as
+        // "FTCS_MENU_FTCS_MENU_SquadOrders_<n>_Var" (doubled prefix). The shortcut
+        // name used here before (single prefix) pointed at a variable nobody ever
+        // publishes: the engine answered "User menu description not defined" and
+        // painted an EMPTY squad submenu. Same shape as the nav: handler above,
+        // which resolves "#USER:FTCS_MENU_<full id>_Var".
+        _sub = format ["#USER:FTCS_MENU_%1_Var", format ["FTCS_MENU_SquadOrders_%1", _slot]];
         _head pushBack [_label, [_n + 2], _sub, -5, [["expression", ""]], "1", _enabled, ["", "", false, ""]];
     } forEach _squads;
     _rows = _head;

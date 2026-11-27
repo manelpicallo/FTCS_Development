@@ -74,6 +74,16 @@
 | 32 | 2026-11-16 | Lesson | A memory bound may not depend on data published by a thread that runs AFTER it: the trim/record equilibrium capped the path at ~95 pts and starved the tail. Fix: registry-side guard + batch 20 + cushion 150 (seeded value must match the default) | `fn_trailTrimToArc.sqf`, `fn_trailColumnSet.sqf`, `fn_formationsGroupFollowTrail.sqf` |
 | 33 | 2026-11-16 | Lesson | In a column compressed against the trail tip, SPACING must yield to ORDER: `frontSeat - gapIdx < 0` dropped the last group out of the column forever. Fallback = 1 index behind the car in front (logged), never HOLD | `fn_formationsTrailQueueSync.sqf` |
 | 39 | 2026-11-20 | Lesson + Arch/Design | A platoon ORDER (follow mode REL/ABS + axis) is a registry fact per platoon, not a company-wide global; platoon = ORDER, group = EXCEPTION (`movingMode`) | `fn_registryInit.sqf`, `fn_applyCommandToTarget.sqf`, `fn_formationsGroupDoFollowCommander.sqf`, `fn_platoonAdvanceAxis.sqf`, `fn_platoonHaltRejoin.sqf`, `fn_menuGetState.sqf` |
+| 40 | 2026-11-21 | Lesson + Arch/Design | HQ slot 9/4/10 parity across cross-country / trail / road: ONE canonical registry field (`hqFormationSlot`), HQ pass LAST, shared `columnSlotOrder`, explicit-absence contract | `fn_registryInit.sqf`, `fn_formationsApplyPlatoonOrder.sqf`, `fn_trailColumnSet.sqf`, `fn_formationsRoadColumnSet.sqf`, `fn_applyCommandToTarget.sqf`, `fn_columnSlotOrder.sqf` |
+| 41 | 2026-11-27 | Lesson | Typed `params` CONVERT a wrong argument instead of rejecting it, so a type guard on a typed param is dead code; `Type X, expected HashMap` = wrong ARGUMENT SHAPE, not a wrong body | `Functions/Menu/fn_menuGate.sqf`, `fn_menuBuild.sqf`, `fn_menuOpen.sqf` |
+| 42 | 2026-11-27 | Lesson | `private` inside a `switch` case invalidates the bindings of LATER cases: declare every scratch value ONCE before the switch, cases only assign | `Functions/Menu/fn_menuGate.sqf` |
+| 43 | 2026-11-27 | Lesson | A tuple whose first field is a BOOLEAN cannot be read with `params` (read by index); tuple length must match between producer and consumers; gate and backend must share the acceptance test | `fn_targetMark.sqf`, `fn_targetGet.sqf`, `fn_squadOrderApply.sqf`, `fn_mvSquadMoveOrder.sqf`, `fn_menuGetState.sqf` |
+| 44 | 2026-11-27 | Lesson + Arch/Design | A movement dispatcher that decides on `movingMode` alone cannot tell Keep / Hold / Defend apart: the ORDER INTENT is an explicit parameter; `DETACHED_HOLD` gets its single writer; REJOIN restores `SQUAD_BOUND` | `fn_mvSquadMoveOrder.sqf`, `fn_mvSquadDetachToHold.sqf` (NEW), `fn_mvSquadAdvanceToPoint.sqf`, `fn_squadOrderApply.sqf` |
+| 45 | 2026-11-27 | Lesson | The march thread checks `movingMode == MOVING_TO_OBJECTIVE` on tick 1: DETACH must write that value, never `HOLD_POSITION` (which killed the march it had just started) | `fn_mvSquadDetachToHold.sqf`, `fn_mvTeamMarchLoop.sqf` |
+| 46 | 2026-11-27 | Lesson | `[grpNull]` as a param TYPE SLOT converts a GROUP into a number -> `isNull` true -> the spawned march exits silently ("N dispatched" is arithmetic, not proof) | `fn_mvTeamMarchLoop.sqf`, `fn_mvSquadAdvanceToPoint.sqf` |
+| 47 | 2026-11-27 | Lesson | An ANCHOR order (Hold/Defend) is a WHOLE-SQUAD movement: every team needs its own arrival point (anchor queue, nominal footprint), anchor first | `fn_mvSquadAdvanceToPoint.sqf` |
+| 48 | 2026-11-27 | Lesson + Arch/Design | A squad is a TREE (anchor -> teams, each projecting from its own leader): a ground-occupation order moves the ROOT and freezes on ARRIVAL; `DETACHED_FREE` never participates; the consolidate step is the extension point for cover-seeking | `fn_mvSquadHoldMove.sqf` (NEW), `fn_mvSquadMoveOrder.sqf`, `fn_mvSquadDetachToHold.sqf`, `fn_mvSquadAdvanceToPoint.sqf`, `fn_squadOrderApply.sqf` |
+| 49 | 2026-11-27 | Lesson | Membership by IDENTITY (`squadId`), never by attachment: the rejoin listed participants with a `SQUAD_BOUND` filter, which is empty for a squad just detached -> only the anchor rejoined | `fn_squadOrderApply.sqf` (REJOIN) |
 
 ---
 
@@ -2359,3 +2369,593 @@ case (_gate == "gate_compact"): {
   "what the data may be" constraint).
 
 ---
+---
+
+## Lesson 40 — The platoon HQ slot assignment needs ONE registry-canonical field and a LAST-PASS guarantee (cross-country / trail / road parity)
+
+**Date:** 2026-11-21
+**Module:** `Functions/Core/fn_registryInit.sqf`, `Functions/Formations/fn_formationsApplyPlatoonOrder.sqf`, `Functions/Formations/fn_trailColumnSet.sqf`, `Functions/Formations/fn_formationsRoadColumnSet.sqf`, `Functions/Interactions/fn_applyCommandToTarget.sqf`, `Functions/Formations/fn_columnSlotOrder.sqf` (NEW)
+**Type:** Lesson + Architecture / Design Note (direct guide for an AI)
+
+### Symptom
+
+Road march (`PLT_ROAD_COLUMN`) did not place the platoon HQ sub-teams at the
+doctrinal slots 9/4/10 (Command / Support / Guide), while cross-country and
+trail did. The user observed slots 4 and 10 "not assigned correctly" in road
+mode only.
+
+### Root cause
+
+The three march pipelines resolved the HQ slots with DIFFERENT mechanisms:
+
+1. **Cross-country** (`fn_formationsApplyPlatoonOrder`): role sentinel
+   `hqElementRole` first, then the doctrine `formationSlots` map ON TOP — the
+   doctrine loop could overwrite the HQ slots, but the doctrine map normally
+   carried the correct `SQD_X_0_TEAM_N` bindings so it worked by accident.
+2. **Trail** (`fn_trailColumnSet`): role sentinel ONLY, forced
+   COMMAND→9 / SUPPORT→4 / GUIDE→10, ignored the raw `allocationSlot`.
+3. **Road** (`fn_applyCommandToTarget` rama `PLT_ROAD_COLUMN`): role sentinel
+   first (correct), but THEN the live `_formationSlotsMap` loop ran on top.
+   A stale live map (leftover scout detachment of `SQD_X_0_TEAM_2`, an entry
+   re-pointed by a previous session) silently overwrote slots 4/9/10 — the
+   second pass UNDID the first one. `fn_formationsRoadColumnSet` trusted the
+   caller blindly and had no role-based self-repair.
+
+### Fix (applied)
+
+- **Registry-canonical field** `hqFormationSlot` (NUMBER: 9/4/10/-1), derived
+  ONCE from `hqElementRole` in `fn_registryInit` (single writer, Rule 16).
+  Every pipeline reads the field instead of repeating the role→slot switch.
+- **Order contract**: in every pipeline the HQ pass runs LAST (after the
+  doctrine-slot loop), so nothing downstream can displace the HQ. Applied to
+  the road branch of `fn_applyCommandToTarget` AND to cross-country
+  (`fn_formationsApplyPlatoonOrder`), which previously let the doctrine loop
+  run last.
+- **Shared march order**: `_slotOrder = [9,0,4,1,2,3,10,5]` extracted to
+  `FTCS_fnc_columnSlotOrder` (`Functions/Formations/fn_columnSlotOrder.sqf`,
+  registered in CfgFunctions). Resolves **PENDING-5**. Road and trail call it;
+  no pipeline may re-declare the list.
+- **Defense in depth**: `fn_formationsRoadColumnSet` self-repairs empty HQ
+  slots (4/9/10) by resolving the group BY ROLE from the registry
+  (`hqElementRole` + `platoonId` filter, group object resolved via a
+  `groupId -> group` map built from `allGroups`), mirroring the trail logic.
+
+### Invariants for an AI coding on this (DO NOT BREAK)
+
+1. The ONLY writer of `hqFormationSlot` is `fn_registryInit`. Never derive the
+   HQ slot anywhere else, never re-read the doctrine (Rule 16), never match by
+   team key/name (Rule 18).
+2. `roleKey` values are EDITOR VARIABLE NAMES ("PLT_1_LEADER",
+   "PLT_1_RADIO_OPERATOR", "PLT_1_SERGEANT"...), NOT doctrinal tokens. A text
+   match for "PLATOON_LEADER" inside them NEVER fires: the DOCTRINE SLOT of the
+   team ("formationSlots": SQD_X_0_TEAM_1->9 / _TEAM_2->4 / _TEAM_3->10) is the
+   PRIMARY source for hqFormationSlot; the role-text match is SECONDARY only.
+3. In ANY march pipeline, the HQ canonical pass (`hqFormationSlot`) is the
+   LAST pass over the slot array. If you add a new pass after it, you reintroduce
+   the road bug.
+3. The column march order lives in `FTCS_fnc_columnSlotOrder` ONLY. Road, trail
+   and any future column mode call it.
+4. Registry keys are `groupId` strings: to get a group OBJECT from a registry
+   key, build a `groupId -> group` map from `allGroups` (or use the caller's
+   live map). `missionNamespace getVariable [groupIdString, grpNull]` does NOT
+   work in general.
+5. Contract to verify in game: cross-country formation, trail column and road
+   column all place Command at 9, Support at 4, Guide at 10.
+
+### SOURCE-OF-TRUTH REFACTOR (2026-11-21, second pass)
+
+After the seeding fix proved itself in game, the fallback layers were removed:
+
+- **Trail** (`fn_trailColumnSet`): no longer falls back to a raw
+  `allocationSlot` for HQ teams nor mixes both sources. Absence rule: any group
+  with `teamAttachment != "SQUAD_BOUND"` does NOT join the chain at all (`continue`).
+- **Cross-country** (`fn_formationsApplyPlatoonOrder`): the doctrine
+  `formationSlots` loop is NO LONGER a second assignment pass (it was able to
+  overwrite registry-derived slots). Scout outer slots stay wiped (rejoining is
+  the explicit REJOIN order, never doctrine resurrection). HQ slots come only
+  from the registry pass (`hqFormationSlot`). Absence filter applied to the HQ
+  bucket and to combat-squad teams when building `_squadElementsMap`.
+- **Road**: HQ pass already single-source; absence filter added (both in the
+  squad bucket build of the caller and in the self-repair of
+  `fn_formationsRoadColumnSet`).
+
+**EXPLICIT ABSENCE CONTRACT (reused field, no new enum - ENUM-REGISTRY point 4):**
+`teamAttachment` ALREADY encodes "outside the formation": any value other than
+`"SQUAD_BOUND"` (DETACHED_HOLD / DETACHED_FREE / ADVANCE_DETACH_DEFEND) means
+the group takes NO seat in ANY column (cross-country, trail, road), no fallback
+resurrects it, and the gap stays empty (columns compact by footprint).
+"Removing the Guide" = write `teamAttachment`; there is deliberately NO separate
+`formationStatus` field.
+
+**Invariant:** in ALL THREE pipelines the participant test is
+`teamAttachment == "SQUAD_BOUND"` + registry slot. Never add a rescue path that
+re-inserts a non-SQUAD_BOUND group, and never let a second assignment pass run
+after the registry pass.
+
+### Related
+
+- Lesson 17 (column order list), Lesson 3/4/5 (identity must come from the
+  registry, not HashMap order or `leader`), Rule 16, Rule 18.
+- `FTCS_Data_Structure_Reference.md` — `hqFormationSlot` field entry.
+- Session Log 2026-11-21.
+---
+
+## Lesson 41 — Typed `params` CONVERT a wrong argument instead of rejecting it (a type guard on a typed param can never fire)
+
+**Date:** 2026-11-27
+**Module:** `Functions/Menu/fn_menuGate.sqf`, `fn_menuOpen.sqf`, `fn_menuBuild.sqf`, `fn_menuDispatch.sqf`
+**Type:** Lesson
+
+### What was found (static review of the whole Menu layer)
+
+```sqf
+params [["_gate", "gate_always"], ["_state", createHashMap], ["_squadRec", createHashMap]];
+if (!(_gate isEqualType "")) then { /* "swapped arguments" recovery */ };
+```
+
+`fn_menuGate` documented an argument-contract recovery: it tested `_gate isEqualType ""`
+and, on failure, tried the "arguments arrived swapped" interpretation. That branch is
+**dead code**. A TYPED `params` element makes SQF coerce the received value to the
+declared type when possible and raise an error when it is impossible — the parameter is
+never left holding a value of another type:
+
+- `["_gate", "gate_always"]` receiving a HashMap (or anything joinable) yields a
+  **String** (its `str` form), so `isEqualType ""` is always true and the gate id
+  becomes `"[...]"`-like garbage;
+- `["_state", createHashMap]` receiving an Array raises
+  `getOrDefault: Type Array, expected HashMap` — exactly the RPT signature that was
+  attributed to "the caller swapped the arguments" (Lesson 34/37 family).
+
+`fn_menuBuild`/`fn_menuOpen`/`fn_menuDispatch` carry the SAME pattern with UNTYPED
+params, where it does work. The difference is the typing, not the idea.
+
+### Rules derived
+
+1. **A type guard on a typed parameter is useless by construction.** If the contract
+   needs to *detect* a wrong type, the parameter must be untyped and validated
+   explicitly (`!(_x isEqualType "")` on the raw value) — as `fn_menuBuild` does.
+2. When a typed parameter is kept, an impossible value arrives as a CONVERSION, so
+   validate the SEMANTICS instead (e.g. "is this a known gate id?") and log `***`
+   rather than testing the type.
+3. The error text `Type Array, expected HashMap` at a `getOrDefault`/`set` line means
+   the ARGUMENT SHAPE was wrong, not that the function body is wrong: check the call
+   site and the parameter declarations before editing the body.
+4. `str` of a HashMap/Array is a legal String: silence is the symptom (the row paints
+   with a bogus gate and falls into `default` → "UNKNOWN GATE"), never a clean error.
+
+---
+
+## Lesson 42 — `private` inside a `switch` case invalidates the bindings of the LATER cases (the "aborted halfway" UI bug, generalised)
+
+**Date:** 2026-11-27
+**Module:** `Functions/Menu/fn_menuGate.sqf`
+**Type:** Lesson
+
+### What was found
+
+`fn_menuGate` had a header note (Lesson 34/37) explaining that `private` is
+script-scoped and that re-declaring scratch names inside cases breaks the function —
+and then still declared `private _scoutFound` (`gate_scout`), `private _sqdCount`
+(`gate_squads`), `private _lRest/_lSep/_lWant/_lWorld` (`gate_layout_*`),
+`private _cTech` (`gate_compact`), `private _mMode` (`gate_flank_*`),
+`private _slot` (`gate_scout_<n>`) and `private _leaderState` (`gate_squad_<n>`)
+inside cases.
+
+A `case` branch only runs when its condition matches, but the declaration is
+**parsed and applied to the script scope** whenever that branch executes. Consequences:
+
+- any identifier declared in a case and also used by a LATER case loses its binding
+  in that later case (`Undefined variable`);
+- a name that shadows an outer script variable declared before it (e.g. `_gate`
+  helpers) invalidates the outer binding from then on.
+
+The switch keeps evaluating case by case until one matches, so the failure appears
+only for the rows whose gate is evaluated AFTER a "declaring" gate ran — i.e. the
+classic "the menu works, but some rows are grey/white at random".
+
+### The rule (now applied to the whole switch)
+
+**Every scratch value a `switch`/`case` block needs is declared ONCE before the
+switch**, in one labelled block, and cases only ASSIGN to it:
+
+```sqf
+private _gFound = false;  private _gCount = 0;  private _gTech = "CROSS_COUNTRY";
+private _gMode = "";      private _gSlot = -1;  private _gLeaderState = "NO_GROUP";
+private _lRest = "";      private _lSep = -1;   private _lWant = "";  private _lWorld = "ROAD";
+switch (true) do {
+    case (_gate == "gate_scout"):  { _gFound = false; ... _gFound = true; ... };
+    case (_gate == "gate_squads"): { _gCount = 0; ... };
+    ...
+};
+```
+
+Verify with `grep "private _"` inside any `switch` body: there must be **zero** hits
+between the `switch (true) do {` and its closing brace.
+
+## Lesson 43 — A tuple whose FIRST field is a BOOLEAN cannot be read with `params` (and "no target" was hiding a length mismatch)
+
+**Date:** 2026-11-27
+**Module:** `Functions/Targeting/fn_targetMark.sqf`, `fn_targetGet.sqf`, `Functions/Squads/fn_squadOrderApply.sqf`, `Functions/Movement/fn_mvSquadMoveOrder.sqf`, `Functions/Menu/fn_menuGetState.sqf`
+**Type:** Lesson
+
+### Symptom (in game + RPT `Arma3_x64_2026-11-27_*`, 18:44)
+
+"Move to Target & Keep / Hold / Defend" did nothing at all, while Advance / Flank /
+Fall Back worked. The menu painted the rows WHITE (a target existed). The RPT showed the
+complete dispatch and then SILENCE:
+
+```
+18:44:00  [FTCS][MENU][DISPATCH] token='SQD:MOVE_KEEP:1' -> code='SQD_MOVE_ADVANCE_KEEP_1'
+18:44:00  [FTCS][TARGET-GET] Called (require true).
+   <- nothing: no [FTCS][MV-SHIFT], no [MV ORDER] refusal, no systemChat
+```
+
+### Root causes (three, all in the same data path)
+
+1. **`params` reads a positional tuple IN ORDER.** The target tuple is
+   `[isObject, targetType, objectRef, approachPos, impactPos, distance, bearing, label]`
+   and `fn_squadOrderApply` did:
+   ```sqf
+   _target params [["_tPos", [0,0,0]], ["_tObj", objNull], ["_tLabel", ""]];
+   ```
+   → `_tPos` received the **isObject BOOLEAN**, `_tObj` the "terrain" STRING. Every
+   consumer saw a "position" of `false`: `_hasTarget` was false and the order was
+   refused (silently, because the refusal is an `exitWith`). **Fix:** read BY INDEX
+   (`select 3` = approachPos, `select 2` = objectRef, `select 7` = label).
+2. **Tuple length disagreed between producer and consumers.** `fn_targetScan` returns
+   8 fields (pure perception); `fn_targetMark` stored those 8; `fn_targetGet` demanded
+   `count >= 9` (index 8 = `markTime`, documented but never written) and returned `[]`;
+   `fn_menuGetState` accepted `>= 8` → the menu said "target exists", the backend said
+   "no target". **Fix:** `fn_targetMark` appends `time` (it is the single writer of the
+   tuple, keeping `fn_targetScan` pure); `fn_targetGet` accepts a legacy 8-field tuple
+   by normalising the timestamp to 0 and skipping the expiry check for it.
+3. **`movingMode` gaps in the movement dispatcher.** `fn_mvSquadMoveOrder` had no
+   branch for `"STOP"` / `"AT_WILL"`, which are exactly the states a squad holds after
+   a Hold/Defend or before any formation. "Move & Hold" wrote `STOP` right BEFORE
+   calling the dispatcher, so the row refused itself. **Fix:** both states map to the
+   free-move primitive (`fn_mvSquadAdvanceToPoint`).
+
+### Verified detail about `switch (true) do { case (cond): { ... } }`
+
+`case (boolean)` **is** legal SQF and the block DOES run (it is the documented idiom for
+condition chains, used by `fn_menuGate`, `fn_mvFormationShift` and `fn_applyCommandToTarget`).
+Do **not** "fix" it into if/else: a first diagnosis blamed it and was wrong. The real
+blocker was the tuple above.
+
+### Rules derived
+
+1. **Never `params` a heterogeneous positional tuple.** If field 0 is not the field the
+   first parameter describes, read by index and validate each field's type.
+2. **One writer per persisted structure, and the writer owns its full length.** A field
+   that is "documented in the header" but written by nobody is a contract that WILL
+   break a consumer (here: `count < 9` in `fn_targetGet`).
+3. **A gate and its backend must use the SAME acceptance test.** Menu said yes / backend
+   said no is the worst combination: the player gets a white row that does nothing and
+   no error anywhere.
+4. **Log the entry of every dispatcher** (`[FTCS][MV-ORDER] mode=... target=...`): an
+   order that dies between two logged points is otherwise indistinguishable from one
+   that never left the menu (this is what made the 18:44 run look "unexplained").
+
+## Lesson 44 — A movement dispatcher that decides on `movingMode` alone CANNOT distinguish the order the player gave
+
+**Date:** 2026-11-27
+**Module:** `Functions/Movement/fn_mvSquadMoveOrder.sqf`, `fn_mvSquadDetachToHold.sqf` (new), `fn_mvSquadAdvanceToPoint.sqf`, `Functions/Squads/fn_squadOrderApply.sqf`, `description.ext`
+**Type:** Lesson + Architecture / Design Note
+
+### Symptom (RPT `Arma3_x64_2026-11-27_*`, 18:58:01 / 18:58:51 / 18:59:50)
+
+Three DIFFERENT orders were issued to three squads and all three behaved identically:
+
+```
+18:58:01  SQD:MOVE_KEEP:1    -> SQD_MOVE_ADVANCE_KEEP_1    [MV-ORDER] mode='FOLLOWING_COMMANDER_ABS'
+18:58:51  SQD:MOVE_DETACH:2  -> SQD_MOVE_ADVANCE_DETACH_2  [MV-ORDER] mode='FOLLOWING_COMMANDER_ABS'
+18:59:50  SQD:MOVE_DEFEND:3  -> SQD_MOVE_ADVANCE_DEFEND_3  [MV-ORDER] mode='FOLLOWING_COMMANDER_ABS'
+          (all three) -> [MV-SHIFT] DONE ... and the squads kept marching with the lieutenant
+```
+
+### Root cause
+
+`fn_mvSquadMoveOrder` selected the primitive with `switch (true)` over `movingMode`
+ONLY. A squad inside a formation is **always** `FOLLOWING_COMMANDER_REL/ABS`, so Keep,
+Hold and Defend all landed on `fn_mvFormationShift` — whose whole job is to re-anchor
+the slot. The squad walked to the mark and then **kept following the lieutenant**,
+whatever the row said.
+
+Two supporting facts made it impossible for Hold/Defend to exist at all:
+
+- **`teamAttachment = "DETACHED_HOLD"` had NO live writer** (only a backup file and
+  doc comments). "Detach from the formation" was a documented state with no producer.
+- `SQD_DEFEND` wrote `HOLD_POSITION` *after* the shift, but the shift does not change
+  `movingMode`, so the follow loop stayed alive and overrode it on the next tick.
+
+### The model now in place (do not break it)
+
+**Intent is an explicit parameter of the movement dispatcher** (4th arg):
+
+| Intent | Primitive | Effect |
+|---|---|---|
+| `KEEP` (default) | `fn_mvFormationShift` (in formation) | re-anchor the slot; squad keeps following from the new slot |
+| `HOLD` | `fn_mvSquadDetachToHold` + `fn_mvSquadAdvanceToPoint` | anchor + every team: `teamAttachment = DETACHED_HOLD`, `movingMode = HOLD_POSITION` (follow loop exits); anchor marches ON the mark, teams follow it |
+| `DEFEND` | same as HOLD | identical, plus the march loop faces the marked point on arrival |
+| `MOVE` | mode-driven (historical) | ADVANCE / FLANK / FALL BACK bounds and any caller with no intent |
+
+Invariants:
+
+1. **An order's intent must travel with it.** Never infer "what the player asked"
+   from `movingMode`: that field describes the CURRENT state, not the ORDER.
+2. **`DETACHED_HOLD` has exactly one writer**: `fn_mvSquadDetachToHold`. Any new
+   "leave the formation and stay" order must call it, never write the fields by hand.
+3. **REJOIN is the only order that restores `SQUAD_BOUND`** on the anchor and on every
+   team (plus relaunching the follow loop). Without it a detached squad comes back
+   with a follow mode but NO formation seat (Lesson 40 contract) — "rejoined" on
+   paper and ignored by every pipeline.
+4. Anchor orders (HOLD/DEFEND) intentionally do **NOT** use the contact-line spread:
+   the squad takes and holds ground; it does not assault up to a line 6 m short of it.
+
+### Also fixed on the way
+
+`SQD_MOVE_ADVANCE_KEEP` was routed through the router's `_movementToken` path, which
+calls the dispatcher directly and therefore passed no intent (defaulting to KEEP).
+It now goes through `fn_squadOrderApply` like its siblings, so the three rows share
+ONE code path and differ only by intent.
+
+## Lesson 45 — A march thread that checks `movingMode == "MOVING_TO_OBJECTIVE"` dies if the DETACH wrote `HOLD_POSITION` first
+
+**Date:** 2026-11-27
+**Module:** `Functions/Movement/fn_mvSquadDetachToHold.sqf`, `fn_mvTeamMarchLoop.sqf`
+**Type:** Lesson
+
+### Symptom (RPT `Arma3_x64_2026-11-27_*`, 19:16:32)
+
+"Move to Target & Hold" produced the whole chain and then the squad never moved:
+
+```
+[MV-ORDER] 2nd Rifle Squad - Rifle Team A  mode='FOLLOWING_COMMANDER_ABS' intent='HOLD'
+[MV] DETACH 2nd Rifle Squad - Rifle Team A: 4 groups -> HOLD_POSITION, DETACHED_HOLD
+[MV] ADVANCE_TO_POINT: 1 teams dispatched to [4374.63,5189.15,0] (HOLD, intent HOLD)
+[MV] March loop started: 2nd Rifle Squad - Rifle Team A -> [4374.63,5189.15,0]
+   <- and nothing else, ever
+```
+
+`March loop started` is printed AFTER the `while` is already satisfied, so the thread
+was alive but its condition was false on the FIRST evaluation.
+
+### Root cause
+
+The order of state writes was:
+
+1. `fn_mvSquadDetachToHold` → `movingMode = "HOLD_POSITION"` (to kill the follow loop).
+2. `fn_mvSquadAdvanceToPoint` → `movingMode = "MOVING_TO_OBJECTIVE"`.
+3. `spawn fn_mvTeamMarchLoop` → **asynchronous**: it starts on the NEXT frame.
+
+`fn_mvTeamMarchLoop` guards itself with
+
+```sqf
+while { ... && (([_grpId, "movingMode"] call FTCS_fnc_registryGet) == "MOVING_TO_OBJECTIVE") && ... } do
+```
+
+and the step 2 write belongs to the squad **anchor only** (`_boundTeams = [_squad]`
+in anchor mode). The thread that was launched saw its own group back in
+`HOLD_POSITION` (or never got to MOVING_TO_OBJECTIVE) and exited on the first tick,
+without issuing a single `move`.
+
+### The state model (now correct)
+
+| Moment | `movingMode` | Who writes it |
+|---|---|---|
+| Squad leaves the formation, march about to start | `MOVING_TO_OBJECTIVE` | `fn_mvSquadDetachToHold` |
+| March in progress | `MOVING_TO_OBJECTIVE` | `fn_mvSquadAdvanceToPoint` (per team) |
+| Arrived | `HOLD_POSITION` | `fn_mvTeamMarchLoop` (terminal transition) |
+
+`MOVING_TO_OBJECTIVE` also stops the follow loop (its `while` compares against
+`FOLLOWING_COMMANDER_*`), so it does the job HOLD_POSITION was being used for,
+**without** killing the march that starts right after.
+
+### Rules derived
+
+1. **A thread must never be launched with a state that contradicts its own guard.**
+   Whatever the caller writes before `spawn`, the loop validates it on tick 1.
+2. **"Detach" and "arrived/anchored" are different states.** Use the state that
+   describes what is happening NOW (`MOVING_TO_OBJECTIVE` while marching) and let the
+   loop transition to the terminal one.
+3. When a march "starts" in the log but nothing moves, read the loop's FIRST condition
+   term first: thread ID, mode, and group validity are all evaluated before any move.
+
+---
+
+## Lesson 46 — `[grpNull]` as a param TYPE SLOT converts a GROUP into a number and kills the thread silently
+
+**Date:** 2026-11-27
+**Module:** `Functions/Movement/fn_mvTeamMarchLoop.sqf`, `fn_mvSquadAdvanceToPoint.sqf`
+**Type:** Lesson
+
+### Symptom
+
+Only ONE team of the squad was ever dispatched and the others left no trace at all in
+the RPT (`19:16`: `ADVANCE_TO_POINT: 1 teams dispatched`, and zero lines for the other
+teams for the whole session).
+
+### Root cause
+
+```sqf
+params [["_team", grpNull, [grpNull]], ...];      // third element = allowed TYPES
+if (isNull _team || { count _arrivalPos < 2 }) exitWith {};
+```
+
+The type slot `[grpNull]` declares "this argument must be a `grpNull`-kinded value",
+and SQF CONVERTS what does not match instead of erroring (Lesson 41). A real GROUP
+passed by `spawn` therefore arrived **converted to the number 1** (the group's numeric
+identity), `isNull 1` = true, and the thread returned before printing anything.
+
+### Rules derived
+
+1. **Do not put a type array on a parameter that receives a GROUP/OBJECT.** Leave it
+   untyped and validate in the body: `if (!(_x isEqualType grpNull) || { isNull _x })`.
+2. **An `exitWith` in a spawned thread is invisible.** If a thread may refuse its
+   arguments, it must log `***` BEFORE the `exitWith` (now it does).
+3. **"N dispatched" is arithmetic, not proof.** `_dispatched = _dispatched + 1` runs
+   even if the spawned loop refuses its arguments: count what the thread ACTUALLY
+   started (the `March loop started` line), not what the dispatcher intended.
+
+## Lesson 47 — In an ANCHOR order (Hold/Defend) every team needs its OWN arrival point
+
+**Date:** 2026-11-27
+**Module:** `Functions/Movement/fn_mvSquadAdvanceToPoint.sqf`
+**Type:** Lesson
+
+### Problem
+
+The first version of the anchor orders dispatched ONLY the squad anchor
+(`_boundTeams = [_squad]`) and relied on Arma's cohesion (`doFollow`) to bring the
+rest. In game the squad arrived as a straggling line: the teams had no arrival
+position of their own, no `mvTargetPos`, and their native `setFormation` was the only
+thing shaping them - they drifted or stayed put while the anchor walked away.
+
+### The rule
+
+An order that makes a squad OCCUPY GROUND is a **whole-squad movement order**: every
+team participates, exactly like the contact-line move. What changes is the GEOMETRY,
+not the participant list:
+
+| Intent | Participants | Layout |
+|---|---|---|
+| plain move-to-point | all bound teams | contact line, 6 m short of the objective, lateral +/-5,10,15 m |
+| HOLD / DEFEND | all bound teams | **anchor queue**: anchor ON the mark, the rest behind it one NOMINAL footprint apart (`men*3.5+3`), alternating a 4 m shoulder |
+
+Implementation notes that matter:
+
+1. **The anchor must be FIRST.** The list order is HashMap-derived (Lesson 3), so the
+   anchor is moved to the head explicitly; otherwise the first team to receive
+   `_targetPos` is an arbitrary one.
+2. **Depth uses the NOMINAL footprint**, never the measured dispersion (same reason as
+   trail/road compact: a spread-out squad would park the rear teams 40 m behind).
+3. Scratch values of the geometry (`_arrivalPos`, `_shoulder`, `_depth`, `_behindPos`)
+   are declared ONCE before the loop and only assigned inside it (Lesson 42): a
+   `private` inside the `if` invalidated the outer binding of `_arrivalPos` and the
+   function would have aborted at the registry write.
+
+## Lesson 48 — A squad is a TREE, not a list: a ground-occupation order moves the ROOT
+
+**Date:** 2026-11-27
+**Module:** `Functions/Movement/fn_mvSquadHoldMove.sqf` (new), `fn_mvSquadMoveOrder.sqf`, `fn_mvSquadDetachToHold.sqf`, `fn_mvSquadAdvanceToPoint.sqf`, `Functions/Squads/fn_squadOrderApply.sqf`
+**Type:** Lesson + Architecture / Design Note
+
+### The two failed designs (do not repeat them)
+
+1. **Only the anchor dispatched** (`_boundTeams = [_squad]`): the teams had no slot and
+   no march thread, so they straggled or stayed put - "only the first one moved".
+2. **Every team dispatched with its own absolute destination**: two `move` commands on
+   groups coupled by `doFollow` contradict each other; the squad arrived scattered.
+
+Both treated the squad as a flat list. It is not.
+
+### The actual data model (verified in code)
+
+```
+anchor (isSquadLeaderGroup) --relPosition[2]--> platoon HQ group
+inner teams (SQD_BOUND)     --relPosition[2]--> their squad anchor
+```
+
+Every follow thread projects **from its own `_leader`**:
+`_group move (_leader getRelPos [dist, angle])`. So **moving the anchor moves the whole
+squad while preserving its geometry, by construction** - that is exactly why Keep
+(`fn_mvFormationShift`, which only rewrites the anchor slot) always worked.
+
+### The model now implemented
+
+| Phase | What happens | Writer |
+|---|---|---|
+| MARCH | root only: `movingMode = MOVING_TO_OBJECTIVE`, awakened, march loop to the point. Inner teams untouched -> they keep following the root | `fn_mvSquadHoldMove` |
+| ARRIVE | march loop writes `HOLD_POSITION` on the root | `fn_mvTeamMarchLoop` |
+| CONSOLIDATE | supervisor freezes the squad as a unit: `HOLD_POSITION` + `DETACHED_HOLD` on root and teams, posture + facing | `fn_mvSquadHoldMove` -> `fn_mvSquadDetachToHold` |
+
+Freezing BEFORE marching is what killed the threads (Lesson 45). Freezing ON ARRIVAL is
+correct and is a separate phase.
+
+### Invariants
+
+1. **A ground-occupation order moves the ROOT.** Teams arrive by hierarchy, never by
+   their own destination. Individual team destinations belong to a DIFFERENT order
+   (tactical deployment, future cover-seeking), not to the march.
+2. **`DETACHED_FREE` groups take part in nothing**: `fn_movementBoundTeams` filters on
+   the sentinel, and both `fn_mvSquadDetachToHold` and `fn_mvSquadHoldMove` reject/miss
+   them. A deployed scout is doctrinally in the squad but NOT in its movement world, and
+   only the explicit rejoin restores `SQUAD_BOUND`. **Do not re-add a "push the
+   addressed squad back in" exception** - that is how a DETACHED_FREE group could be
+   dragged into a movement order.
+3. **`fn_mvSquadDetachToHold` takes the MODE as a parameter** (`HOLD_POSITION` for
+   consolidation, `MOVING_TO_OBJECTIVE` for a march phase). Hard-coding it is the
+   Lesson 45 bug.
+4. **The EXTENSION POINT for future work is the consolidate step.** Hold freezes; Defend
+   freezes AND faces the marked point. Cover-seeking (per team, threat direction from
+   `fn_platoonAdvanceAxis` or the marked point) belongs in that phase and must not
+   change the march.
+5. **Same code with and without a formation**: "no formation" simply means the group is
+   its own root. No second geometry, no second march engine.
+
+### Files that no longer carry the anchor geometry
+
+`fn_mvSquadAdvanceToPoint` is back to its single CONTACT-LINE layout (bound moves and
+plain move-to-point). Hold/Defend never pass through it any more.
+
+## Lesson 49 — Membership by IDENTITY, not by attachment: the rejoin could only ever rejoin the anchor
+
+**Date:** 2026-11-27
+**Module:** `Functions/Squads/fn_squadOrderApply.sqf` (case REJOIN)
+**Type:** Lesson
+
+### Symptom (RPT `Arma3_x64_2026-11-27_*`, 20:04)
+
+Squad 1 rejoined from Hold and **only its first group moved** (again), while the state
+log proved the rejoin itself worked:
+
+```
+20:04:37  [MENU][DISPATCH] token='SQD:REJOIN_FORMATION:1' -> code='SQD_REJOIN_FORMATION_1' squad=SQD_1_1
+20:04:49  [MENU][STATE]  SQD_1_1 '1st Rifle Squad' mode=FOLLOWING_COMMANDER_REL   <- rejoined
+20:04:49  [MENU][STATE]  SQD_1_2 '2nd Rifle Squad' mode=HOLD_POSITION            <- untouched (correct)
+```
+
+### Root cause — a circular use of the sentinel
+
+The rejoin built its participant list with
+
+```sqf
+[_group] call FTCS_fnc_movementBoundTeams;   // filters teamAttachment == "SQUAD_BOUND"
+```
+
+But a squad released from Hold is **100% `DETACHED_HOLD`** — that is exactly what
+`fn_mvSquadHoldMove` wrote when it consolidated. So the call returned `[]`, the list
+became `[_group]`, and:
+
+- only the ANCHOR got `teamAttachment = "SQUAD_BOUND"` and a follow thread;
+- the three teams stayed `DETACHED_HOLD` and took part in nothing.
+
+**The filter answers "who is in the formation?"; the rejoin asks "who belongs to this
+squad?"**. Using the first to answer the second makes the order a no-op for everyone
+but the anchor.
+
+### The rule
+
+**Enumerate by IDENTITY, never by the state you are about to change.** Membership of a
+squad is `squadId` (the doctrinal key, stamped by `fn_registryInit` and valid in every
+attachment state). Attachment is a transient movement state and must be read only to
+EXCLUDE deliberate exceptions, never to build the list itself:
+
+```sqf
+squadId == <anchor's squadId>  AND  teamAttachment != "DETACHED_FREE"
+```
+
+- `DETACHED_FREE` = deployed scout: detached on purpose, has its OWN rejoin
+  (`Platoon Scouts > Rejoin All Platoon Scouts`). It must not be swept up here.
+- `DETACHED_HOLD` = exactly what the rejoin is meant to undo: it MUST be included.
+
+Fallback when `squadId` is missing (malformed doctrine / loose group): resolve through
+the registry-stamped link `parentSquadGroup` with reference equality (Point 18), and log
+`***` so the fallback is visible.
+
+### Related
+
+- Lesson 40 (explicit-absence contract): correct as a FILTER for movement pipelines,
+  wrong as a way to ENUMERATE membership.
+- Lesson 48: REJOIN is the only order that restores `SQUAD_BOUND` — it can only do that
+  if its list contains the groups that are currently detached.

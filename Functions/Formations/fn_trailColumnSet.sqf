@@ -105,26 +105,28 @@ missionNamespace setVariable [format ["FTCS_Trail_Anchor_PLT_%1", _pltId], _anch
 //
 // Groups whose slot is not in the list (detached teams, no slot, -1) go to the tail
 // in their original order, so nothing is ever dropped from the column.
-private _slotOrder = [9, 0, 4, 1, 2, 3, 10, 5];
+private _slotOrder = [] call FTCS_fnc_columnSlotOrder;
 
 private _chained = [];
 {
     if (!isNull _x && { _x != group _leader }) then {
         private _gid = groupId _x;
         private _gEntry = FTCS_Groups_Registry_Table getOrDefault [_gid, createHashMap];
-        // HQ sub-teams are ranked by their REGISTRY ROLE sentinel, not by the raw
-        // `allocationSlot` the doctrine seeder happened to give them: the three HQ
-        // elements must land on the SAME slots the cross-country COLUMN doctrine
-        // uses (COMMAND 9 / SUPPORT 4 / GUIDE 10), regardless of seed order.
-        private _hqRole = _gEntry getOrDefault ["hqElementRole", ""];
-        private _slot = _gEntry getOrDefault ["allocationSlot", -1];
-        if (_hqRole != "") then {
-            _slot = switch (_hqRole) do {
-                case "COMMAND": { 9 };
-                case "SUPPORT": { 4 };
-                case "GUIDE":   { 10 };
-                default { _slot };
-            };
+        // EXPLICIT ABSENCE CONTRACT (source-of-truth refactor, Lesson 40):
+        // a group NOT SQUAD_BOUND does not participate in the formation chain.
+        // No fallback re-inserts it: leaving the formation is a registry WRITE
+        // (teamAttachment), and every pipeline honours it the same way.
+        if ((_gEntry getOrDefault ["teamAttachment", "SQUAD_BOUND"]) != "SQUAD_BOUND") then { continue; };
+        // SINGLE SOURCE: the slot comes from the registry ONLY.
+        //   - HQ teams: canonical field `hqFormationSlot` (writer: fn_registryInit).
+        //   - everyone else: `allocationSlot` (also registry, doctrine-seeded).
+        // There is NO second pass and NO heuristic rescue: an unknown/unassigned
+        // slot ranks 999 and the group simply walks at the TAIL without stealing
+        // any doctrinal seat.
+        private _slot = if ((_gEntry getOrDefault ["hqElementRole", ""]) != "") then {
+            _gEntry getOrDefault ["hqFormationSlot", -1]
+        } else {
+            _gEntry getOrDefault ["allocationSlot", -1]
         };
         if (!(_slot isEqualType 0) || { _slot < 0 }) then { _slot = -1; };
         // `find` returns -1 when the slot is not in the list (including 6/7/8, the

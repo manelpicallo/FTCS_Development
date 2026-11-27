@@ -69,6 +69,17 @@ if (count _boundTeams == 0) exitWith {
 private _sqdLeader = leader _squad;
 if (isNull _sqdLeader) exitWith { 0 };
 
+// WHICH LOOP CONSUMES THIS SLOT (Lesson 3 / RPT 2026-11-27 18:17):
+// fn_formationsGroupDoFollowCommander projects relPosition from ITS OWN `_leader`
+// with its OWN axis, and both are resolved when the thread is launched:
+//   * the anchor is the unit passed by fn_formationsGroupListFollowCommander
+//     (`leader _refGroup`, with _refGroup taken from relPosition[2]),
+//   * the axis is advanceDirection (REL) or followModeFacing (ABS) - NOT
+//     fn_platoonAdvanceAxis.
+// Writing the slot from a different anchor or a different axis made the squad
+// walk to a point tens of metres away from the mark (same symptom as Lesson 3:
+// bearings/distances that never converge). Both are now resolved EXACTLY like
+// the loop does, so the projection lands on _targetPos.
 private _relPos = [_grpId, "relPosition"] call FTCS_fnc_registryGet;
 private _refGroup = if (!isNil "_relPos" && { _relPos isEqualType [] } && { count _relPos > 2 } && { !isNull (_relPos select 2) }) then {
     _relPos select 2
@@ -84,15 +95,26 @@ private _refLeader = leader _refGroup;
 if (isNull _refLeader) exitWith { 0 };
 private _refPos = getPosATL _refLeader;
 
-// Reference heading - CANONICAL platoon axis (fn_platoonAdvanceAxis):
-// REL -> live platoon advance direction; ABS -> fixed compass direction;
-// road march -> road-aligned anchor axis. Same source the follow loop uses.
-private _refHeading = [_refLeader] call FTCS_fnc_platoonAdvanceAxis;
+// Reference heading - the SAME axis source as the follow loop (see above):
+//   ABS -> platoon registry "followModeFacing" (frozen compass lock)
+//   REL -> platoon registry "advanceDirection" (live axis)
+// Fallback in both branches: the reference leader's own heading, exactly what
+// the loop uses when the sentinel is absent.
+private _pltId = missionNamespace getVariable ["FTCS_Player_Platoon_ID", 1];
+private _refHeading = if (_mode == "FOLLOWING_COMMANDER_ABS") then {
+    [_pltId, "followModeFacing", [_pltId, "advanceDirection", getDir _refLeader] call FTCS_fnc_registryGetPlatoon] call FTCS_fnc_registryGetPlatoon
+} else {
+    [_pltId, "advanceDirection", getDir _refLeader] call FTCS_fnc_registryGetPlatoon
+};
+if (!(_refHeading isEqualType 0)) then { _refHeading = getDir _refLeader; };
 
-// Required polar slot so the projected position lands on the target
+// Required polar slot so the projected position lands on the target.
+// The loop projects `_refPos getPos [_dist, _axis + _relAngle]` (ABS) or the
+// leader-relative equivalent (REL), so the slot is computed from the SAME
+// origin, the SAME axis and with the SAME sign convention.
 private _requiredDist = _refPos distance2D _targetPos;
 private _worldBearing = _refPos getDir _targetPos;
-private _requiredBearing = (_worldBearing - _refHeading + 360) % 360;
+private _requiredBearing = ((_worldBearing - _refHeading) % 360 + 360) % 360;
 
 // Registry-first: write the re-derived relPosition/formationPosition BEFORE the
 // follow loop's next tick. [dist, bearing, refGroup] - the SAME reference the
@@ -110,4 +132,20 @@ private _requiredBearing = (_worldBearing - _refHeading + 360) % 360;
 
 systemChat format ["[MV SHIFT] %1: squad anchor -> %2 (%3 teams follow, formation preserved).", _grpId, mapGridPosition _targetPos, count _boundTeams];
 diag_log format ["[FTCS][MV-SHIFT] DONE: %1 -> %2 (dist %3, bearing %4, %5 teams).", _grpId, _targetPos, (round (_requiredDist * 10) / 10), (round _requiredBearing), count _boundTeams];
+
+// VERIFICATION TRACE (debug only): the values the LOOP will use on its next tick,
+// so a squad that walks to the wrong place can be proven to be an anchor/axis
+// divergence instead of inferred from distances that never converge.
+private _projPos = [0, 0, 0];
+if (missionNamespace getVariable ["FTCS_Debug_Mode", false]) then {
+    // The loop projects [_dist, axis + _relAngle] from the anchor leader. ABS and
+    // REL share this exact projection in fn_formationsGroupDoFollowCommander's
+    // marching branch, so one expression verifies both modes.
+    _projPos = _refPos getPos [_requiredDist, _refHeading + _requiredBearing];
+    diag_log format ["[FTCS][MV-SHIFT] mode=%1 anchor='%2' axis=%3 slot=[%4,%5] mark=%6 projected=%7 err=%8m",
+        _mode, groupId _refGroup, round _refHeading,
+        (round (_requiredDist * 10) / 10), round _requiredBearing,
+        _targetPos, _projPos, (round ((_projPos distance2D _targetPos) * 10) / 10)];
+};
+
 count _boundTeams

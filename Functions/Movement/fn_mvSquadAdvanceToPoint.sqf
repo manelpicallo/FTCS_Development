@@ -39,17 +39,61 @@
         3: NUMBER - OPTIONAL arrival facing in degrees. Default -1 = face the
                     objective (approach axis, the marked-point behaviour).
                     Flank/fall-back orders pass the platoon axis of advance.
+        4: STRING - OPTIONAL order intent (default "MOVE"):
+                    "HOLD" / "DEFEND" -> ANCHOR mode: only the squad anchor marches,
+                    to the point itself, and its teams follow it (the squad holds
+                    as a formation, not on an assault contact line). DEFEND also
+                    faces the marked point on arrival.
+                    Anything else     -> contact-line arrival around the objective.
     Returns:
         NUMBER - Count of teams dispatched (0 when nothing was bound).
     Compatibility: Arma 3 (SQF) | Designed for Enforce Script (Arma 4) port.
     ================================================================================
 */
 
-params [["_squad", grpNull], ["_targetPos", [0, 0, 0]], ["_arrivalBehaviour", "KEEP_FORMATION"], ["_arrivalFacing", -1, [0]]];
+// ARGUMENT CONTRACT (Lesson 41/45): _squad stays UNTYPED on purpose. A typed
+// slot (`grpNull`) makes SQF convert the group instead of rejecting a wrong
+// value, so the argument is validated in the body with isEqualType. Same for
+// _arrivalFacing: it is read as a NUMBER or replaced by the documented default.
+params [
+    ["_squad", grpNull],
+    ["_targetPos", [0, 0, 0]],
+    ["_arrivalBehaviour", "KEEP_FORMATION"],
+    ["_arrivalFacing", -1],
+    ["_intent", "MOVE"]
+];
 
-if (isNull _squad || { count _targetPos < 2 }) exitWith { 0 };
+if (!(_squad isEqualType grpNull) || { isNull _squad } || { count _targetPos < 2 }) exitWith { 0 };
+if (!(_arrivalFacing isEqualType 0)) then { _arrivalFacing = -1; };
+if (!(_intent isEqualType "")) then { _intent = "MOVE"; };
+_intent = toUpper _intent;
+
+// HOLD / DEFEND are ANCHOR orders: the squad must END on the marked point, so the
+// contact-line spread below (which parks every team 6 m short of the objective, the
+// classic assault arrival) does not apply. Anchor orders march the ANCHOR to the
+// point and let its bound teams keep their internal geometry around it.
+private _isAnchorOrder = (_intent in ["HOLD", "DEFEND"]);
 
 private _boundTeams = [_squad] call FTCS_fnc_movementBoundTeams;
+// The ADDRESSED squad is always part of its own movement order, even when its
+// own registry entry is not "SQUAD_BOUND" (a squad that was holding/anchored, or
+// a unified support group): the order comes from the commander to THAT squad,
+// so it must obey it. DETACHED teams other than the addressed one stay excluded
+// (an emplaced MG or a deployed screen is deliberately not dragged along).
+if (!isNull _squad && { !(_squad in _boundTeams) }) then { _boundTeams pushBack _squad; };
+
+// ANCHOR ORDER FLAG - kept for API compatibility.
+//
+// Hold / Defend NO LONGER come through this primitive: they are a ROOT MOVE and are
+// owned by fn_mvSquadHoldMove (only the anchor marches; the teams follow it and keep
+// the formation). The flag is accepted and logged, and it keeps the legacy behaviour
+// of dispatching every team, but the squad-scope orders that use it are now only the
+// bound moves (ADVANCE / FLANK / FALL BACK) and the plain move-to-point.
+if (_isAnchorOrder) then {
+    diag_log format ["[FTCS][MV] NOTE: ADVANCE_TO_POINT called with intent %1 on %2 - anchor orders use fn_mvSquadHoldMove.",
+        _intent, groupId _squad];
+};
+
 if (count _boundTeams == 0) exitWith {
     diag_log format ["[FTCS][MV] ADVANCE_TO_POINT: no bound teams for %1 - nothing dispatched.", groupId _squad];
     0
@@ -72,12 +116,12 @@ private _fnc_teamFootprint = {
     (_unitCount * 3.5) + 3.0
 };
 
-// Arrival geometry: a single CONTACT LINE of bound teams at fixed depth in
-// front of the marked point, spread laterally along that line. Every team sits
-// at the SAME depth (the line parallel to the approach axis), alternating
-// sides and widening outward: first pair at +/-5m, second pair at +/-10m...
-// (lateral step grows with the pair index). No depth staggering: the squad
-// forms abreast on the objective, not in a column behind it.
+// Arrival geometry: a single CONTACT LINE of bound teams at fixed depth in front of
+// the marked point, spread laterally along that line (+/-5m, +/-10m...). This is the
+// "move up to the objective" arrival used by the bound moves and the plain
+// move-to-point. HOLD / DEFEND do NOT come through here: they are a ROOT MOVE
+// (fn_mvSquadHoldMove) where only the anchor marches and the teams keep the
+// formation.
 private _sortedTeams = _boundTeams;           // bound list already in march order
 private _leftSide = true;
 private _lateralStep = 0;                     // +5m per completed pair
@@ -99,8 +143,8 @@ private _effectiveFacing = if (_arrivalFacing >= 0) then { _arrivalFacing } else
     if (!_leftSide) then { _lateralStep = _lateralStep + 5.0; };
     _leftSide = !_leftSide;
 
-    // Arrival point: single depth line 6m short of the objective (teams must
-    // NOT stand on the marked point itself), spread purely laterally.
+    // Arrival point: 6m short of the objective (teams must NOT stand on the marked
+    // point itself), spread purely laterally.
     private _depth = 6.0;
     private _behindPos = _targetPos getPos [_depth, (_approachBearing + 180) % 360];
     private _arrivalPos = _behindPos getPos [abs _lateralDist, if (_lateralDist < 0) then { (_approachBearing + 270) % 360 } else { (_approachBearing + 90) % 360 }];
@@ -116,13 +160,21 @@ private _effectiveFacing = if (_arrivalFacing >= 0) then { _arrivalFacing } else
     _entry set ["movementType", "NORMAL_MOVE"];
     FTCS_Groups_Registry_Table set [_grpId, _entry];
 
+    // Objective bearing for the arrival alignment: an explicit facing always wins
+    // (flank/fall-back keep the platoon axis); otherwise face the approach axis.
+    private _arrivalBearing = _effectiveFacing;
+
     // 3. Per-team march loop (same skeleton as the formation follow loops).
     // The objective bearing is passed in (approach axis) so the arrival
     // alignment faces the objective regardless of where the team came from.
-    [_team, _arrivalPos, _arrivalBehaviour, _effectiveFacing] spawn FTCS_fnc_mvTeamMarchLoop;
+    // Lesson 19: the march primitive must WAKE the team (deployment leaves the
+    // movement AI frozen, and `move` on a sleeping group is silently ignored).
+    // The march loop only navigates; waking is the standardised call.
+    [_team, (leader _team), false] call FTCS_fnc_groupAwakenForMarch;
+    [_team, _arrivalPos, _arrivalBehaviour, _arrivalBearing] spawn FTCS_fnc_mvTeamMarchLoop;
 
     _dispatched = _dispatched + 1;
 } forEach _sortedTeams;
 
-diag_log format ["[FTCS][MV] ADVANCE_TO_POINT: %1 teams dispatched to %2 (%3).", _dispatched, _targetPos, _arrivalBehaviour];
+diag_log format ["[FTCS][MV] ADVANCE_TO_POINT: %1 teams dispatched to %2 (%3, intent %4).", _dispatched, _targetPos, _arrivalBehaviour, _intent];
 _dispatched

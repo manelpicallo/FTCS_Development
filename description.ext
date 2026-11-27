@@ -64,6 +64,7 @@ class CfgFunctions
             class formationsApplyPlatoonOrder {};
             class formationsLiveSlotsDebugWorker {};
             class formationsRoadColumnSet {};
+            class columnSlotOrder {};
             class formationsGroupFollowRoad {};
             class formationsRoadCompactColumn {};
             class formationsGroupFollowTrail {};
@@ -112,6 +113,8 @@ class CfgFunctions
             class movementBoundTeams {};
             class formationsTrailQueueSync {};
             class mvSquadAdvanceToPoint {};
+            class mvSquadDetachToHold {};
+            class mvSquadHoldMove {};
             class mvFormationShift {};
             class mvSquadMoveOrder {};
             class mvTeamMarchLoop {};

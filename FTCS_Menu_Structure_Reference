@@ -150,7 +150,7 @@ FASE 1: APPROACH PHASE (Desplazamiento / Sin Contacto) [FASE ACTIVA POR DEFECTO]
 │   │   ├── e4a. Staggered Column (Dual Shoulder) [ACTIVO]
 │   │   ├── e4a2. Leader Trail Column (Follow My Track) [ACTIVO - la trayectoria maestra es la estela real del líder; los equipos heredan sus puntos; trimming automático de cola]
 │   │   ├── e4b. Compact Column (Close Ranks) [ACTIVO - comando único con router: ROAD_COLUMN -> compact de aceras; TRAIL_COLUMN -> doble carril escalonado ±0.75m sobre la estela; requiere layout STAGGERED activo en su mundo]
-│   │   ├── e4c. Column Left (Single Shoulder) [ACTIVO - todos los equipos en la acera izquierda; ordenable sin staggered previo (pipeline completo); compatible con push out/in]
+│   ├── e4c. Column Left (Single Shoulder) [ACTIVO - todos los equipos en la acera izquierda; ordenable sin staggered previo (pipeline completo); compatible con push out/in]
 │   │   ├── e4d. Column Right (Single Shoulder) [ACTIVO - todos los equipos en la acera derecha; ordenable sin staggered previo (pipeline completo); compatible con push out/in]
 │   │   ├── e4e. Push Out From Road (+3m) [ACTIVO - habilitado con road column activa; acumulativo 3m por clic; máx 4 niveles (12m); label muestra nivel OUT xN/4]
 │   │   ├── e4f. Pull In To Road (-3m) [ACTIVO - habilitado solo si edgeMarginSteps > 0]
@@ -171,6 +171,30 @@ FASE 1: APPROACH PHASE (Desplazamiento / Sin Contacto) [FASE ACTIVA POR DEFECTO]
 │   └── i7. Rejoin All Platoon Scouts [ACTIVO]
 └── J. Squad Directives -> [Select Squad] (Mando remoto individual a cada escuadra) [ACTIVO]
     ├── j1. 1st Rifle Squad (Alpha) -> Abre Directivas de Escuadra 1 [ACTIVO]
+    │   └── Squad Orders (12 filas):
+    │       1. Mark Target at Crosshair [ACTIVO]
+    │       2. Move to Target & Hold [ACTIVO]
+    │       3. Move to Target & Defend [ACTIVO]
+    │       4. Move to Target & Keep Formation [ACTIVO]
+    │       5. Hold Current Position / Defend [ACTIVO - con target: bound corto + HOLD_POSITION mirando al punto; sin target: freeze en el sitio]
+    │       6. Advance (25m) [ACTIVO - bound fijo por el eje canónico del pelotón; contextual: re-ancla slot en formación / primitiva libre si desprendida]
+    │       7. Open Flank Left (25m) [ACTIVO - gris "in column march" en FOLLOWING_ROAD/TRAIL]
+    │       8. Open Flank Right (25m) [ACTIVO - ídem]
+    │       9. Fall Back (25m) [ACTIVO - bound fijo 180° del eje; gris "in column march" en FOLLOWING_ROAD/TRAIL]
+    │       10. Rejoin Platoon Formation [ACTIVO]
+    │       11. Squad Formation -> submenú [ACTIVO]
+    │       12. Squad Stance -> submenú [ACTIVO]
+    │       CADENA DE EJECUCIÓN (verificada 2026-11-27):
+    │         fila -> fn_menuDispatch (token "SQD:<CODE>:<n>") -> código del router
+    │         "SQD_<CODE>_<n>" -> fn_applyCommandToTarget -> orden del dispatcher de
+    │         escuadra ("SQD_ADVANCE", "SQD_FLANK_OPEN_L/R", "SQD_FALL_BACK",
+    │         "SQD_DEFEND", "SQD_MOVE_ADVANCE_KEEP", "SQD_MOVE_ADVANCE_DETACH",
+    │         "SQD_REJOIN_FORMATION") -> fn_squadOrderApply -> fn_mvSquadMoveOrder
+    │         (elige primitiva por movingMode) -> fn_mvFormationShift (en formación)
+    │         | fn_mvSquadAdvanceToPoint (desprendida).
+    │       Nota: fn_squadOrderApply acepta la orden CON y SIN prefijo SQD_ (el router
+    │       siempre la prefija). REJOIN relanza el hilo de seguimiento de la escuadra;
+    │       la escuadra DIRIGIDA siempre entra en su propia orden de movimiento.
     ├── j2. 2nd Rifle Squad (Bravo) -> Abre Directivas de Escuadra 2 [ACTIVO]
     ├── j3. 3rd Rifle Squad (Charlie) -> Abre Directivas de Escuadra 3 [ACTIVO]
     └── j4. 4th Squad / Weapons Section (Delta / Mortars) -> Abre Directivas de Escuadra 4 [ACTIVO]
