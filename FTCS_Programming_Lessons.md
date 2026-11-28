@@ -84,6 +84,7 @@
 | 47 | 2026-11-27 | Lesson | An ANCHOR order (Hold/Defend) is a WHOLE-SQUAD movement: every team needs its own arrival point (anchor queue, nominal footprint), anchor first | `fn_mvSquadAdvanceToPoint.sqf` |
 | 48 | 2026-11-27 | Lesson + Arch/Design | A squad is a TREE (anchor -> teams, each projecting from its own leader): a ground-occupation order moves the ROOT and freezes on ARRIVAL; `DETACHED_FREE` never participates; the consolidate step is the extension point for cover-seeking | `fn_mvSquadHoldMove.sqf` (NEW), `fn_mvSquadMoveOrder.sqf`, `fn_mvSquadDetachToHold.sqf`, `fn_mvSquadAdvanceToPoint.sqf`, `fn_squadOrderApply.sqf` |
 | 49 | 2026-11-27 | Lesson | Membership by IDENTITY (`squadId`), never by attachment: the rejoin listed participants with a `SQUAD_BOUND` filter, which is empty for a squad just detached -> only the anchor rejoined | `fn_squadOrderApply.sqf` (REJOIN) |
+| 50 | 2026-11-28 | Arch/Design | The registry SEED is the only legitimate writer of behaviour fields outside their setters; a behaviour mode MAY imply stance/ROE as long as it goes through the project setters (call order matters) | `fn_registryInit.sqf`, `fn_spawnSupportUnit.sqf`, `fn_groupSetAwareMode.sqf` |
 
 ---
 
@@ -2959,3 +2960,180 @@ the registry-stamped link `parentSquadGroup` with reference equality (Point 18),
   wrong as a way to ENUMERATE membership.
 - Lesson 48: REJOIN is the only order that restores `SQUAD_BOUND` — it can only do that
   if its list contains the groups that are currently detached.
+
+## Lesson 50 — The registry SEED is the one legitimate writer of behaviour fields outside their setters
+
+**Date:** 2026-11-28
+**Module:** `Functions/Core/fn_registryInit.sqf`, `Functions/Spawning/fn_spawnSupportUnit.sqf`, `Functions/Groups/fn_groupSetAwareMode.sqf`
+**Type:** Architecture / Design Note (direct guide for an AI)
+
+### The question this settles
+
+`awareMode`, `stance`, `speed`, `roe` and `task` are supposed to have ONE writer each
+(their `fn_groupSet*` function). Yet four places write those fields directly:
+
+```
+fn_registryInit        x3   ["awareMode", "SAFE"]  inside createHashMapFromArray
+fn_spawnSupportUnit    x1   same
+```
+
+**Is that a Rule 15 violation?** No. It is a DOCUMENTED EXCEPTION, and this is why:
+
+1. **It runs only when the entry is CREATED**, behind
+   `if !(_groupID in FTCS_Groups_Registry_Table)`. It never overwrites a live entry, so
+   it can never contradict an order.
+2. **It describes the INITIAL VALUE, not an order.** A seed answers "what does this
+   group look like before anything is commanded?", which is a data question, not a
+   behaviour change.
+3. **It must NOT issue AI commands.** The setters do two things: write the registry AND
+   apply the state to the engine (`setBehaviour`, `setUnitPos`…). At seed time the
+   troops are still in the deployment tableau with their AI frozen; applying behaviour
+   there would fight `fn_executeDeployment` and the phase-0 freeze. A seed writes data
+   only.
+4. Turning the seed into setter calls would require creating an empty entry and then
+   applying 6 setters in a defined order — which reintroduces the very ordering hazard
+   the setters have (see below), at boot, for every group.
+
+**Rule:** the seed is the ONLY place allowed to write a behaviour field directly. Any
+NEW direct write outside `fn_registryInit` / `fn_spawnSupportUnit` is a bug.
+
+### About "the setter also changes stance" — this is CORRECT, not a violation
+
+`fn_groupSetAwareMode` calls `[_group, "AUTO"] call FTCS_fnc_groupSetStance` in
+`CARELESS`, `SAFE`, `COMBAT` and `STEALTH`. That is deliberate: a behaviour mode is
+allowed to imply a coherent posture, the same way it implies ROE. The requirement is
+NOT "one field per setter" but **"every AI change goes through a project function"**,
+and it does: the secondary effect is applied via `FTCS_fnc_groupSetStance`, which writes
+its own sentinel (`stance`) and applies `setUnitPos`. **Verified: zero raw
+`setUnitPos`/`setCombatMode`/`setSpeedMode` inside the setter.**
+
+What this DOES require is that callers know about it:
+
+- `groupSetAwareMode` in `CARELESS`/`SAFE`/`COMBAT`/`STEALTH` **resets the stance to
+  AUTO**, so a previously ordered `FOLLOW_COMMANDER_STANCE` is replaced.
+- Therefore **the order of setter calls matters** and must be documented at every call
+  site: apply awareMode first, then the stance the order actually wants.
+
+### Known gaps in `fn_groupSetAwareMode` (documented, deliberately NOT changed)
+
+- `STAY_CALM` and `STAY_READY` only toggle AI flags: they call neither `setBehaviour`
+  nor `registrySet`, so the registry keeps the previous `awareMode`. They have 0 callers
+  today. They are kept because they are defined and may be used later (documented in
+  `FTCS_Data_Structure_Reference.md` as "flags only"). **They ARE valid `awareMode`
+  values** — not typo fodder for the `default` branch — because they describe a real,
+  intentional AI posture: weapons silent, contact handling delegated to the group
+  (see Lesson 51 for the full contract).
+- `STEALTH` and `ASSAULT_ADVANCE` are defined but have no runtime consumer in FTCS
+  (their only historical consumer was the retired `MPG_*` module). They are RESERVED and
+  must stay in the `switch`.
+- `default` no longer poisons the enum: it applies `AWARE`, KEEPS the previous
+  `awareMode` in the registry and logs `*** UNKNOWN awareMode` in the RPT (hardening
+  applied 2026-11-28). Consequence: an unknown value is now harmless but still a bug at
+  the CALL SITE — the caller is asking for a profile that does not exist.
+
+### Related
+
+- `FTCS_Data_Structure_Reference.md` §3 `awareMode`: the full 11-value enum, with the seed
+  exception spelled out and `STAY_CALM`/`STAY_READY` listed as VALID values.
+- Lesson 51 (below): the census rule — every value the code defines must be documented,
+  every documented value must exist in the `switch`.
+- Rule 15 (Point 0): AI changes only through project functions.
+- Lesson 41 (typed params) and Lesson 42 (`private` in switch cases) for setter code.
+
+---
+
+## Lesson 51 — The behaviour census: every value the `switch` defines is a VALID value
+
+**Date:** 2026-11-28
+**Module:** `Functions/Groups/fn_groupSetAwareMode.sqf` + every doc that lists `awareMode`
+**Type:** Architecture / Documentation contract (direct guide for an AI)
+
+### The problem this settles
+
+The `switch` in `fn_groupSetAwareMode` had 11 branches while the docs listed 9. The two
+extra (`STAY_CALM`, `STAY_READY`) were treated as "leftovers", and three retired values
+(`FAST_RETREAT`, `STEALTH_RETREAT`, `SAME_MODE_ADVANCE`) had no `case` at all and fell
+into `default`. Result: **the enum in the code and the enum in the docs were two
+different enums**, so nobody could tell a typo from an intentional mode.
+
+**Rule (census):** a value that exists as a `case` in `fn_groupSetAwareMode` is a VALID
+`awareMode`. It MUST be in `FTCS_Data_Structure_Reference.md`, with its AI flags and its
+registry footprint. Conversely, a value documented as valid MUST have a `case` — never
+reach `default`.
+
+### The complete enum (11 values) and what each one is
+
+| `awareMode` | `setBehaviour` | Stance side-effect | Writes registry | Status |
+|---|---|---|---|---|
+| `STAY_CALM` | *(not changed)* | — | **no** | valid, flags-only, 0 callers |
+| `STAY_READY` | *(not changed)* | — | **no** | valid, flags-only, 0 callers |
+| `CARELESS` | `CARELESS` | `AUTO` | yes | live |
+| `SAFE` | `SAFE` | `AUTO` | yes | live (also the seed value) |
+| `AWARE` | `AWARE` | — | yes | live (default param) |
+| `COMBAT` | `COMBAT` (strong) | `AUTO` | yes | live |
+| `ROAD_MARCH` | `AWARE` | — | yes | live (`fn_formationsGroupFollowRoad`) |
+| `STEALTH` | `STEALTH` (strong) | `AUTO` | yes | reserved, 0 callers |
+| `ASSAULT_ADVANCE` | `AWARE` (strong) | — | yes | reserved, 0 callers |
+| `FAST_RETREAT` | `AWARE` | — | yes | reserved (ex-MPG), 0 callers |
+| `STEALTH_RETREAT` | `STEALTH` (strong) | — | yes | reserved (ex-MPG), 0 callers |
+| `SAME_MODE_ADVANCE` | *(untouched)* | — | **no** | explicit no-op |
+
+### `STAY_CALM` / `STAY_READY` — the documented exception
+
+These two are the ONLY profiles that deliberately do **not** call `setBehaviour` and do
+**not** write `awareMode`. That is their contract, not a bug:
+
+- They are **flag composites**, not behaviours. `STAY_CALM` = `TARGET` off + `AUTOCOMBAT`
+  off (the unit does not pick targets on its own, everything is delegated to the group /
+  the player). `STAY_READY` = `TARGET` off + `AUTOCOMBAT` **on** (same, but the unit will
+  use cover/reposition by itself).
+- Because they don't touch `setBehaviour`, they can be layered **on top of** any of the
+  real behaviours: "AWARE but hands off" is a legitimate state that the enum otherwise
+  cannot express.
+- Because they don't write the registry, `awareMode` keeps its previous value. **This is
+  intentional**: the registry must describe the *behaviour* the engine is running
+  (`AWARE`, `COMBAT`…), and that did not change. Writing `STAY_CALM` there would make
+  the registry claim a behaviour the group is not in.
+- **Consequence for callers (must be respected):** reading `awareMode` from the registry
+  does NOT tell you whether the group is in `STAY_CALM`/`STAY_READY`. If a future
+  consumer needs to know, it must add a separate field (e.g. `aiFlags`), never overload
+  `awareMode`.
+- **Consequence for ordering:** the flags they set persist until another profile
+  re-enables them. `CARELESS`, `SAFE`, `AWARE`, `ROAD_MARCH`, `STEALTH`, `FAST_RETREAT`,
+  `STEALTH_RETREAT` all re-enable `AUTOTARGET`/`SUPPRESSION`/`COVER`, so switching to any
+  of them clears the `STAY_*` state. `COMBAT` and `ASSAULT_ADVANCE` re-enable them too.
+
+### `SAME_MODE_ADVANCE` — the explicit no-op
+
+Inherited from the retired `MPG_Groups_AdvanceMode_Table`, where index 0 held the mode
+and indices 1–2 held `[distance, smoke]`. In FTCS those two extra slots **do not exist**:
+`movingMode` is a plain string field. Therefore `SAME_MODE_ADVANCE` keeps exactly one
+meaning — *"do not touch the profile, the group keeps the one it carries"* — and it must
+never be unpacked into a tuple again.
+
+### Retired-but-kept values
+
+`FAST_RETREAT`, `STEALTH_RETREAT`, `STEALTH`, `ASSAULT_ADVANCE` had their only consumer
+in `MPG_fnc_groupSetAdvanceMode` (retired). They are **kept as real cases** because they
+worked in the old code and will be reused by the future `advanceMode` profile setter
+(Lesson 52). Before that reuse, note two corrections already applied:
+
+- `ASSAULT_ADVANCE` does **not** force a stance. The old `MPG` call passed `"UP"`, which
+  `fn_groupSetStance` does not recognise (it takes `FORCE_UP`) and therefore defaulted to
+  `AUTO`. Stance belongs to the profile, not to the aware setter — so the aware setter is
+  silent about it and `FORCE_UP` is the value the future profile must pass.
+- `FAST_RETREAT` now finishes as `AWARE` **and registers `FAST_RETREAT`** — consistent,
+  no more ghost state.
+
+### The 4 seeds stay out of the log
+
+The four direct `awareMode = "SAFE"` writes (`fn_registryInit` ×3, `fn_spawnSupportUnit`
+×1) are the STANDING exception of Lesson 50. They are documented **here and in
+`FTCS_Data_Structure_Reference.md` only** — never in the session log, the session log is
+for runtime events.
+
+### Related
+
+- Lesson 50 (the seed exception, "the setter may change stance" being correct).
+- Lesson 52 (`advanceMode` = the profile that bundles awareMode + speed + ROE + stance).
+- Rule 15: every AI change goes through a project setter — including secondary effects.

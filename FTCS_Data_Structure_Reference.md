@@ -144,7 +144,9 @@ El código de juego ESCRIBE estos campos en el momento del cambio; los menús SO
 | `FTCS_Platoons_Registry[plt]["edgeMarginSteps"]` | NUMBER   | fn_roadEdgeModeToggle                  | (pendiente: gates de arcén)            |
 | `FTCS_Platoons_Registry[plt]["orderState"]`      | ENUM     | fn_platoonHaltRejoin                     | gate_halted, gate_not_halted           |
 | `FTCS_Platoons_Registry[plt]["currentPhase"]`    | NUMBER   | fn_platoonSetOperationalPhase            | gate_march, gate_phase1/2/3            |
-| `FTCS_Groups_Registry_Table[grp]["movingMode"]`  | ENUM     | bucles de marcha / fn_squadOrderApply    | gate_squad_N, gate_not_following, gate_flank_* |
+| `FTCS_Groups_Registry_Table[grp]["movingMode"]`  | ENUM     | bucles de marcha / fn_squadOrderApply / fn_mvSquadDetachToHold | gate_squad_N, gate_not_following, gate_flank_* |
+| `FTCS_Groups_Registry_Table[grp]["awareMode"]`   | ENUM     | fn_groupSetAwareMode (ÚNICO escritor; excepción de siembra en fn_registryInit) | fila de modo del menú, gates de combate, rejoin (restauración) |
+| `FTCS_Groups_Registry_Table[grp]["teamAttachment"]` | ENUM  | fn_mvSquadDetachToHold / REJOIN (fn_squadOrderApply) | pipelines de formación (cross-country, trail, road) |
 | `FTCS_Debug_Menu_Mode`                           | BOOLEAN  | fn_registryInit (arranque)               | selector de árbol + trazas de menú     |
 
 **Valores de `movementTechnique` válidos para gates:** `CROSS_COUNTRY` (columnas no disponibles) |
@@ -280,6 +282,14 @@ FTCS_Groups_Registry_Table (HashMap)
 └── [GroupID: STRING] (ej. "SQUAD_1_1_TEAM_1", "SQUAD_4_1_TEAM_1", "SQUAD_0_0")
       │
       ├── "movingMode"        : ENUM STRING (Ver DIRECTRIZ ENUM-REGISTRY, sección 0)
+      │     ES EL MODO DE DESPLAZAMIENTO del grupo: CÓMO se mueve (o si no se mueve).
+      │     No confundir con `awareMode` (estado de conciencia/combate) ni con `speed`
+      │     (ritmo), `stance` (postura) o `roe` (disparo).
+      │     NO EXISTE UN CAMPO APARTE PARA ESTO: "advanceMode" del MPG ES ESTE CAMPO.
+      │     Los perfiles de avance/retirada del MPG (FAST_ADVANCE, ASSAULT_ADVANCE,
+      │     STEALTH_ADVANCE, FAST_RETREAT, STEALTH_RETREAT, SAME_MODE_ADVANCE) son
+      │     COMPOSICIONES de varios setters (awareMode + speed + roe + stance), no
+      │     valores de este enum. Ver Lesson 52.
       │     Valores válidos (censo verificado contra escritores reales en código):
       │     ├── "AT_WILL"                 -> La IA decide su movimiento táctico libremente. Default al spawn.
       │     ├── "FOLLOWING_COMMANDER_REL" -> Sigue al líder manteniendo rumbo y vector relativo.
@@ -304,8 +314,71 @@ FTCS_Groups_Registry_Table (HashMap)
       │     └── "FORCE_DOWN"   -> Obliga a permanecer cuerpo a tierra (cuerpo a cubierto).
       │
       ├── "awareMode"         : ENUM STRING (Comportamiento nativo de combate en Arma 3)
-      │     Valores válidos:
-      │     └── "ROAD_MARCH" (perfil disciplinado de marcha por carretera: AWARE + COVER/AUTOTARGET deshabilitados; escritor: pipeline de carretera/trail). Escritor de los demás valores: FTCS_fnc_groupSetAwareMode.
+      │     ESTADO DE CONCIENCIA del grupo. NO es un modo de avance ni un modo de fuego:
+      │     esos ejes son "speed"/"stance" (desplazamiento) y "roe" (disparo).
+      │     ESCRITOR ÚNICO: FTCS_fnc_groupSetAwareMode. Ninguna orden escribe este
+      │     campo a mano; todas llaman al setter, que además aplica el perfil al
+      │     motor (setBehaviour + flags de IA) y lo registra.
+      │     EXCEPCIÓN DOCUMENTADA (NO es una violación): la SIEMBRA de grupos nuevos en
+      │     fn_registryInit (3 sitios) y fn_spawnSupportUnit escribe "SAFE" directamente
+      │     dentro del createHashMapFromArray que CREA la entrada. Es legítimo porque
+      │     (1) solo actúa al crear (guard `if !(_groupID in tabla)`), (2) describe el
+      │     valor inicial, no una orden, y (3) NO debe ejecutar comandos de IA sobre
+      │     tropas que aún están en el despliegue. Ver Programming Lessons (Lesson 50).
+      │     Valores válidos (censo verificado contra los case REALES del setter):
+      │     ├── "STAY_CALM"       -> TARGET y AUTOCOMBAT desactivados. SOLO flags.
+      │     │                         EXCEPCIÓN: no llama a setBehaviour ni escribe awareMode.
+      │     ├── "STAY_READY"      -> TARGET desactivado, AUTOCOMBAT activado. SOLO flags.
+      │     │                         EXCEPCIÓN: no llama a setBehaviour ni escribe awareMode.
+      │     ├── "CARELESS"        -> sin estado de combate; AUTOTARGET/SUPPRESSION/COVER
+      │     │                         activos. Impone stance AUTO (vía groupSetStance).
+      │     ├── "SAFE"            -> igual que CARELESS con setBehaviour "SAFE".
+      │     │                         Impone stance AUTO. Valor de SEMILLA al spawn.
+      │     ├── "AWARE"           -> consciente, sin autocombate. NO impone stance.
+      │     │                         Perfil por defecto de la fase 2.
+      │     ├── "COMBAT"          -> setBehaviourStrong "COMBAT" + AUTOCOMBAT activo.
+      │     │                         Impone stance AUTO. Perfil de la fase 3.
+      │     ├── "ROAD_MARCH"      -> AWARE con AUTOTARGET y COVER desactivados (marcha
+      │     │                         disciplinada de columna). NO impone stance.
+      │     │                         Escritor: fn_applyCommandToTarget (columnas).
+      │     ├── "STEALTH"         -> setBehaviourStrong "STEALTH". Impone stance AUTO.
+      │     │                         RESERVADO: definido, sin consumidor en runtime.
+      │     ├── "ASSAULT_ADVANCE"  -> setBehaviourStrong "AWARE" con SUPPRESSION y
+      │     │                         COVER desactivados. NO impone stance.
+      │     │                         RESERVADO: definido, sin consumidor en runtime.
+      │     ├── "FAST_RETREAT"     -> setBehaviour "AWARE", COVER desactivado, AUTOTARGET/
+      │     │                         AUTOCOMBAT/SUPPRESSION activos. NO impone posture.
+      │     │                         RESERVADO (heredado del MPG): sin consumidor en runtime.
+      │     ├── "STEALTH_RETREAT"  -> setBehaviourStrong "STEALTH". NO impone posture.
+      │     │                         RESERVADO (heredado del MPG): sin consumidor en runtime.
+      │     └── "SAME_MODE_ADVANCE" -> NO-OP explícito: "no tocar el perfil que lleva el
+      │                             grupo". Ni behaviour ni registro (Lógica de avance).
+      │     El setter ADMITE y DOCUMENTA estos 12 valores aunque 4 estén reservados
+      │     (STEALTH, ASSAULT_ADVANCE, FAST_RETREAT, STEALTH_RETREAT): están definidos
+      │     para uso futuro (setter de advanceMode) y NO deben eliminarse del switch.
+      │     NOTA DE FLAGS (EXCEPCIÓN DOCUMENTADA, ver Lesson 51): STAY_CALM y STAY_READY
+      │     son valores VÁLIDOS del enum, no errores de tecleo. Solo tocan flags de IA,
+      │     NO llaman a setBehaviour y NO escriben el registro: el campo debe seguir
+      │     describiendo el comportamiento real del motor (AWARE, COMBAT...). Por eso
+      │     LEER awareMode del registro NO dice si el grupo está en STAY_*; si algún
+      │     consumidor lo necesita, debe crearse un campo aparte (nunca sobrecargar este).
+      │     Orden: cualquier perfil real (CARELESS/SAFE/AWARE/COMBAT/ROAD_MARCH/STEALTH/
+      │     ASSAULT_ADVANCE/FAST_RETREAT/STEALTH_RETREAT) re-activa los flags y por tanto
+      │     cancela el estado STAY_CALM/STAY_READY.
+      │     Cualquier otro valor cae en `default`: fija AWARE, MANTIENE el awareMode
+      │     anterior en el registro y escribe `*** UNKNOWN awareMode` en el RPT. Un valor
+      │     no declarado aquí ya no contamina el enum, pero sigue siendo un bug del
+      │     LLAMADOR (está pidiendo un perfil que no existe).
+      │
+      │     NOTA MECÁNICA ("el setter también cambia la postura" es CORRECTO):
+      │     CARELESS, SAFE, COMBAT y STEALTH imponen stance AUTO llamando a
+      │     FTCS_fnc_groupSetStance (nunca setUnitPos directo). Un perfil de comportamiento
+      │     puede arrastrar otros ejes SIEMPRE que lo haga por las funciones de grupo, y así
+      │     se hace aquí. Consecuencia para el llamador: (1) esos cuatro perfiles PISAN un
+      │     FOLLOW_COMMANDER_STANCE previo, por lo que el ORDEN de llamadas importa
+      │     (primero awareMode, después la postura que pida la orden); (2) los perfiles
+      │     reservados de avance/retirada NO fijan postura: speed/ROE/stance son del
+      │     perfil de avance completo (Lesson 52), no de este eje.
       │
       ├── "speed"             : ENUM STRING
       │     Valores válidos:

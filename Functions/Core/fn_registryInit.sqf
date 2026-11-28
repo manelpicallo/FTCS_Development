@@ -14,7 +14,14 @@
         *                        MOVING_TO_OBJECTIVE, HOLD_POSITION, FOLLOWING_ROAD,
         *                        FOLLOWING_TRAIL, SCOUT_DETACHED, CONVOY (reserved).
         * "stance"             : [String] ("AT_WILL", "FORCE_UP", "FORCE_MIDDLE", "FORCE_DOWN").
-        * "awareMode"          : [String] ("CARELESS", "SAFE", "AWARE", "COMBAT", "STEALTH").
+        * "awareMode"          : [String] ("STAY_CALM", "STAY_READY", "CARELESS", "SAFE", "AWARE",
+*                        "COMBAT", "ROAD_MARCH", "STEALTH", "ASSAULT_ADVANCE").
+*                        Single writer: FTCS_fnc_groupSetAwareMode. The SEED below
+*                        writes "SAFE" inside createHashMapFromArray on purpose (new
+*                        entry only, no AI command on deploying troops) - documented
+*                        exception, see FTCS_Data_Structure_Reference.md / Lesson 50.
+*                        STEALTH and ASSAULT_ADVANCE are RESERVED (defined, no runtime
+*                        consumer yet) and must stay in the setter's switch.
         * "speed"              : [String] ("FULL", "NORMAL", "LIMITED").
         * "roe"                : [String] ("HOLD_FIRE", "FIRE_AT_WILL", "FIRE_IF_FIRED_UPON").
         * "task"               : [String] ("AT_WILL", "MOVING", "SUPPRESSING", "ATTACKING", "WATCHING", "WAITING").

@@ -20,6 +20,86 @@
 
 ---
 
+## SESIÓN 2026-11-27 (décimo) — CIERRE: de dónde salen los modos hoy (puntos de entrada) — cambio de arranque para la próxima
+
+**Estado:** sesión cerrada. **NADA implementado** (auditoría pura, sin tocar código).
+
+Antes del plan del perfil (§ más abajo, entrada novena, PASO A) hay que decidir **dónde se
+pide cada modo**. Si el perfil sólo se aplica en las funciones de movimiento, cualquier otra
+ruta que mande una orden a la escuadra seguirá escribiendo conducta por su cuenta.
+
+### Todos los puntos de entrada de una orden (los que hoy escriben conducta)
+
+| # | Entrada | Fichero | Origen del perfil hoy |
+|---|---|---|---|
+| 1 | Menú **Squad Directives** → Move & Keep / Hold / Defend / Rejoin / … | `Squads/fn_squadOrderApply.sqf` (y `fn_mvSquadAdvanceToPoint`, `fn_mvSquadDetachToHold`, `fn_mvSquadHoldMove`) | **no hay perfil**: cada rama decide sus setters |
+| 2 | Menú **Platoon Directives** / fases (cross-country, trail, road) | `Formations/fn_formationsApplyPlatoonOrder.sqf` | tabla `switch (_platoonPhase)` duplicada |
+| 3 | **Menú de interacción sobre una unidad/grupo** (clic en objetivo) | `Interactions/fn_applyCommandToTarget.sqf` | legacy mezclado: `setSpeedMode` / `setBehaviourStrong` / `setCombatMode "RED"` / `setFormation` directos junto a llamadas correctas a setters |
+| 4 | Los bucles de marcha (tick a tick) | `fn_mvTeamMarchLoop`, `doFollow`, road/trail | sólo `setSpeedMode` del propio bucle + `disableAI "RADIOPROTOCOL"` (zona gris aceptada) |
+| 5 | `fn_groupSetAdvanceMode` (heredada, MPG) | `Functions/Groups/` | **no está cableada** a ningún menú de FTCS; no la llama nadie |
+
+`fn_groupSetFireMode` aparece en la tabla de setters de la entrada novena, pero **hoy no lo
+llama ninguna entrada de orden**: sólo está en los perfiles heredados. Si el perfil lo empieza
+a usar, hay que añadirle el centinela `fireMode` al registro.
+
+### Registro real de los cuatro setters vivos (verificado en disco)
+
+`fn_groupSetSpeed`, `fn_groupSetROE`, `fn_groupSetStance` y `fn_groupSetFireMode` **sí existen
+en `Functions/Groups/`** (los de `backups/Ctrl_Group/` son la versión MPG, muerta).
+
+| Setter | Vivo en | Escribe registro |
+|---|---|---|
+| `groupSetAwareMode` | `Functions/Groups/` | sí → `awareMode` |
+| `groupSetStance` | `Functions/Groups/` | sí → `stance` (+ `groupObj` en `FOLLOW_COMMANDER_STANCE`) |
+| `groupSetSpeed` | `Functions/Groups/` | sí → `speed` |
+| `groupSetROE` | `Functions/Groups/` | sí → `roe` |
+| `groupSetFireMode` | `Functions/Groups/` | **no** — y es el mismo comando que `ROE` |
+
+### Hallazgo: `groupSetFireMode` y `groupSetROE` son la MISMA cosa (colisión)
+
+Ambas emiten `setCombatMode` con los mismos cuatro colores:
+
+| Valor | `groupSetROE` | `groupSetFireMode` |
+|---|---|---|
+| `HOLD_FIRE` | BLUE | BLUE |
+| `FIRE_IF_FIRED_UPON` | GREEN | GREEN |
+| `FIRE_AT_WILL` | YELLOW | YELLOW |
+| `HOLD_FIRE_COVER` | WHITE | WHITE |
+| `FIRE_AT_WILL_COVER` | RED | RED |
+| Otro valor | `setCombatMode "GREEN"` + escribe ese valor en `roe` | no contemplado |
+
+⇒ **No hay dos ejes: ROE y fire mode son el mismo canal (`setCombatMode`).** Si el perfil emitiera
+los dos, el último gana y el registro quedaría mintiendo en el otro campo. Decisión para el
+perfil: **sólo `groupSetROE`**, con su centinela `roe`. `groupSetFireMode` se queda como
+sinónimo histórico (no se cablea). Si algún día hace falta un eje de fuego distinto del de ROE,
+será otra API (`setWeaponState` / `enableGunLights`…), no un segundo `setCombatMode`.
+
+⇒ Consecuencia directa para el perfil: al escribir el estado, el perfil escribe `registrySet`
+para `stance`, `speed` y `roe` **sólo si el perfil los ha aplicado**; `awareMode` lo sigue
+escribiendo `groupSetAwareMode` (único escritor de ese campo, sin cambios).
+
+### Contrato que se deduce (para el perfil, no implementado)
+
+1. **Las entradas 1, 2 y 3 no deciden conducta**: cada una traduce su opción a un **nombre de
+   perfil** y llama a `groupApplyProfile`. Si una entrada no tiene perfil equivalente → se
+   añade al enum, nunca se improvisan comandos nativos.
+
+   **Excepción documentada (`SAME_MODE_ADVANCE`):** el valor es válido como *"no tocar el perfil,
+   el grupo sigue con el que lleva"*. Es el único valor que **no** dispara `groupApplyProfile`.
+   No se le asignan índices en ningún campo; sólo se lee.
+   (Detalle → `FTCS_Programming_Lessons.md`, lecciones de los modos heredados.)
+2. **Un enum de perfiles cerrado** (`FORMATION`, `HOLD`, `DEFEND`, `ROAD_MARCH`, `SCOUT`, …).
+   `switch` con `default` que **loguea** el perfil desconocido y aplica `FORMATION` (nunca
+   `AWARE` a secas: es lo que deja la conducta a medias).
+3. **La entrada 3 (legacy) va última**: convertirlo primero es el mayor cambio y no bloquea las
+   pruebas de la 1 y la 2.
+4. **`fn_groupSetAdvanceMode` no se cablea**: sus cinco perfiles ya están en la tabla del plan
+   (`FAST_ADVANCE`, `ASSAULT_ADVANCE`, `STEALTH_ADVANCE`, `FAST_RETREAT`, `STEALTH_RETREAT`).
+   Se conserva la tabla como referencia y **no se añade un segundo campo**: `movingMode` es el
+   campo (decisión cerrada; `advanceMode` nunca existe como campo aparte).
+
+---
+
 ## SESIÓN 2026-11-27 (noveno) — CIERRE: auditoría de la Regla 15 y plan del PERFIL DE CONDUCTA
 
 **Estado:** sesión cerrada. **NADA implementado en esta entrada** (solo auditoría). El trabajo
